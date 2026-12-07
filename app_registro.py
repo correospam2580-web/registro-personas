@@ -1,5 +1,6 @@
 import csv
 import os
+import re
 import shutil
 import sys
 import tkinter as tk
@@ -22,7 +23,7 @@ else:
 FOTOS_DIR = BASE_DIR / "fotos"
 CSV_FILE = BASE_DIR / "datos.csv"
 
-COLUMNAS = ["Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF", "Fotos"]
+COLUMNAS = ["ID_Persona", "Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF", "Fotos"]
 
 
 def parsear_fecha(valor: str) -> date | None:
@@ -38,19 +39,28 @@ def parsear_fecha(valor: str) -> date | None:
     return None
 
 
+def formatear_fecha_archivo(valor: str) -> str:
+    f = parsear_fecha(valor)
+    if f:
+        return f.isoformat()
+    limpio = re.sub(r"[^0-9A-Za-z_-]", "", (valor or "").strip())
+    return limpio or datetime.now().strftime("%Y-%m-%d")
+
+
 class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Registro de Personas - Base Local CSV")
-        self.root.geometry("1220x720")
-        self.root.minsize(1020, 600)
+        self.root.geometry("1240x730")
+        self.root.minsize(1040, 620)
 
         FOTOS_DIR.mkdir(exist_ok=True)
-        self._asegurar_csv()
 
         self.registros: list[dict[str, str]] = []
         self.fotos_pendientes: list[Path] = []
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
+        self.coincidencia_actual: dict[str, str] | None = None
+        self.forzar_nuevo_id: bool = False
 
         self._construir_interfaz()
         self._cargar_registros()
@@ -61,6 +71,15 @@ class AppRegistro:
                 writer = csv.DictWriter(f, fieldnames=COLUMNAS, delimiter=";")
                 writer.writeheader()
 
+    def _siguiente_id_persona(self) -> str:
+        max_num = 0
+        for reg in self.registros:
+            pid = (reg.get("ID_Persona") or "").strip().upper()
+            m = re.fullmatch(r"PER-(\d+)", pid)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+        return f"PER-{max_num + 1:04d}"
+
     def _construir_interfaz(self) -> None:
         main_pane = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         main_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -68,6 +87,29 @@ class AppRegistro:
         # Panel izquierdo: formulario de alta
         left_frame = ttk.Labelframe(main_pane, text=" Nuevo registro ", padding=12)
         main_pane.add(left_frame, weight=1)
+
+        # Fila superior: ID de persona asignado / sugerido
+        id_bar = ttk.Frame(left_frame)
+        id_bar.grid(row=0, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
+        ttk.Label(id_bar, text="ID Persona:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        self.lbl_id_persona = ttk.Label(id_bar, text="PER-0001", font=("Segoe UI", 9, "bold"), foreground="#005a9e")
+        self.lbl_id_persona.pack(side=tk.LEFT, padx=(6, 10))
+        ttk.Button(id_bar, text="ID nuevo", command=self._pedir_id_nuevo).pack(side=tk.RIGHT)
+
+        # Aviso cuando ya existe alguien con ese nombre o contacto
+        self.match_frame = ttk.Labelframe(left_frame, text=" Persona ya registrada ", padding=8)
+        self.match_frame.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
+        self.match_frame.grid_remove()
+
+        self.lbl_match_info = ttk.Label(self.match_frame, text="", wraplength=270, justify=tk.LEFT)
+        self.lbl_match_info.pack(anchor=tk.W)
+
+        match_btns = ttk.Frame(self.match_frame)
+        match_btns.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(
+            match_btns, text="Rellenar datos (Nombre, Edad, Contacto, Foto)",
+            command=self._aplicar_coincidencia
+        ).pack(side=tk.LEFT)
 
         self.vars: dict[str, tk.StringVar] = {}
         campos_texto = [
@@ -79,13 +121,17 @@ class AppRegistro:
             ("Dato", "Dato / notas"),
         ]
 
-        for fila, (clave, etiqueta) in enumerate(campos_texto):
+        offset_filas = 2
+        for idx, (clave, etiqueta) in enumerate(campos_texto):
+            fila = offset_filas + idx
             ttk.Label(left_frame, text=f"{etiqueta}:").grid(
                 row=fila, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8)
             )
             var = tk.StringVar()
             if clave == "Fecha":
                 var.set(datetime.now().strftime("%Y-%m-%d"))
+            if clave in ("Nombre", "Contacto"):
+                var.trace_add("write", lambda *_: self._comprobar_coincidencia())
             self.vars[clave] = var
             entry = ttk.Entry(left_frame, textvariable=var, width=32)
             entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
@@ -94,10 +140,10 @@ class AppRegistro:
             left_frame, text="Hoy", width=5,
             command=lambda: self.vars["Fecha"].set(datetime.now().strftime("%Y-%m-%d"))
         )
-        btn_hoy.grid(row=2, column=2, padx=(4, 0), pady=(0, 6))
+        btn_hoy.grid(row=offset_filas + 2, column=2, padx=(4, 0), pady=(0, 6))
 
         # Casillas KSF (independientes: ninguna, una, varias o todas)
-        fila_ksf = len(campos_texto)
+        fila_ksf = offset_filas + len(campos_texto)
         ttk.Label(left_frame, text="KSF:").grid(
             row=fila_ksf, column=0, sticky=tk.W, pady=(2, 8), padx=(0, 8)
         )
@@ -128,7 +174,7 @@ class AppRegistro:
         ).pack(side=tk.LEFT, padx=(6, 0))
 
         self.lbl_fotos_sel = ttk.Label(
-            left_frame, text="Ninguna foto seleccionada", foreground="#555555"
+            left_frame, text="Ninguna foto seleccionada", foreground="#555555", wraplength=270
         )
         self.lbl_fotos_sel.grid(
             row=fila_fotos + 1, column=1, columnspan=2, sticky=tk.W, pady=(0, 12)
@@ -225,6 +271,80 @@ class AppRegistro:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
+    def _actualizar_etiqueta_id(self) -> None:
+        if self.coincidencia_actual and not self.forzar_nuevo_id:
+            self.lbl_id_persona.config(text=self.coincidencia_actual["ID_Persona"])
+        else:
+            self.lbl_id_persona.config(text=self._siguiente_id_persona())
+
+    def _pedir_id_nuevo(self) -> None:
+        self.forzar_nuevo_id = True
+        self.coincidencia_actual = None
+        self.match_frame.grid_remove()
+        self._actualizar_etiqueta_id()
+
+    def _buscar_coincidencia(self, nombre: str, contacto: str) -> dict[str, str] | None:
+        n_limpio = nombre.strip().lower()
+        c_limpio = contacto.strip().lower()
+        if not n_limpio and not c_limpio:
+            return None
+
+        # Buscamos de atrás hacia adelante para tomar la entrada más reciente de esa persona
+        for reg in reversed(self.registros):
+            r_nom = (reg.get("Nombre") or "").strip().lower()
+            r_con = (reg.get("Contacto") or "").strip().lower()
+            if (n_limpio and r_nom == n_limpio) or (c_limpio and r_con and r_con == c_limpio):
+                return reg
+        return None
+
+    def _comprobar_coincidencia(self) -> None:
+        if self.forzar_nuevo_id:
+            self._actualizar_etiqueta_id()
+            return
+
+        nom = self.vars["Nombre"].get()
+        con = self.vars["Contacto"].get()
+        encontrado = self._buscar_coincidencia(nom, con)
+        self.coincidencia_actual = encontrado
+
+        if encontrado:
+            pid = encontrado.get("ID_Persona", "")
+            r_nom = encontrado.get("Nombre", "")
+            r_edad = encontrado.get("Edad", "")
+            r_fec = encontrado.get("Fecha", "")
+            detalle = f"Coincide con {pid}: {r_nom}"
+            if r_edad:
+                detalle += f" ({r_edad} años)"
+            if r_fec:
+                detalle += f" · última fecha: {r_fec}"
+            self.lbl_match_info.config(text=detalle)
+            self.match_frame.grid()
+        else:
+            self.match_frame.grid_remove()
+
+        self._actualizar_etiqueta_id()
+
+    def _aplicar_coincidencia(self) -> None:
+        reg = self.coincidencia_actual
+        if not reg:
+            return
+        self.forzar_nuevo_id = False
+        if reg.get("Nombre"):
+            self.vars["Nombre"].set(reg["Nombre"])
+        if reg.get("Edad"):
+            self.vars["Edad"].set(reg["Edad"])
+        if reg.get("Contacto"):
+            self.vars["Contacto"].set(reg["Contacto"])
+
+        fotos_previas = [p for p in (reg.get("Fotos") or "").split("|") if p]
+        if fotos_previas:
+            ultima = BASE_DIR / fotos_previas[-1]
+            if ultima.exists() and ultima not in self.fotos_pendientes:
+                self.fotos_pendientes.append(ultima)
+                self._actualizar_etiqueta_fotos()
+
+        self._actualizar_etiqueta_id()
+
     def _limpiar_fechas(self) -> None:
         self.var_fecha_desde.set("")
         self.var_fecha_hasta.set("")
@@ -271,20 +391,33 @@ class AppRegistro:
             extra = f" (+{n - 3} más)" if n > 3 else ""
             self.lbl_fotos_sel.config(text=f"{n} foto(s): {nombres}{extra}")
 
-    def _copiar_fotos_a_carpeta(self, rutas_origen: list[Path], etiqueta_nombre: str) -> list[str]:
-        rutas_relativas: list[str] = []
-        marca = datetime.now().strftime("%Y%m%d_%H%M%S")
-        limpio = "".join(c if c.isalnum() else "_" for c in etiqueta_nombre).strip("_")[:20] or "registro"
+    def _siguiente_numero_foto(self, prefijo: str) -> int:
+        max_idx = 0
+        patron = re.compile(rf"^{re.escape(prefijo)}_(\d+)(?:\.[^.]+)?$", re.IGNORECASE)
+        for archivo in FOTOS_DIR.iterdir():
+            if archivo.is_file():
+                m = patron.match(archivo.name)
+                if m:
+                    max_idx = max(max_idx, int(m.group(1)))
+        return max_idx + 1
 
-        for idx, origen in enumerate(rutas_origen, start=1):
+    def _copiar_fotos_a_carpeta(self, rutas_origen: list[Path], id_persona: str, fecha_txt: str) -> list[str]:
+        rutas_relativas: list[str] = []
+        id_limpio = re.sub(r"[^0-9A-Za-z]", "", id_persona.upper()) or "PER"
+        fecha_limpia = formatear_fecha_archivo(fecha_txt)
+        prefijo = f"{id_limpio}_{fecha_limpia}"
+        siguiente = self._siguiente_numero_foto(prefijo)
+
+        for origen in rutas_origen:
             if not origen.exists():
                 continue
             ext = origen.suffix.lower() or ".jpg"
-            destino = FOTOS_DIR / f"{marca}_{idx}_{limpio}{ext}"
-            contador = 1
-            while destino.exists():
-                destino = FOTOS_DIR / f"{marca}_{idx}_{limpio}_{contador}{ext}"
-                contador += 1
+            while True:
+                nombre_archivo = f"{prefijo}_{siguiente:02d}{ext}"
+                destino = FOTOS_DIR / nombre_archivo
+                siguiente += 1
+                if not destino.exists():
+                    break
             shutil.copy2(origen, destino)
             rutas_relativas.append(f"fotos/{destino.name}")
 
@@ -296,11 +429,19 @@ class AppRegistro:
             messagebox.showwarning("Campo requerido", "Escribe al menos el nombre.")
             return
 
-        fotos_guardadas = self._copiar_fotos_a_carpeta(self.fotos_pendientes, nombre)
+        if self.coincidencia_actual and not self.forzar_nuevo_id:
+            id_persona = self.coincidencia_actual.get("ID_Persona") or self._siguiente_id_persona()
+        else:
+            id_persona = self._siguiente_id_persona()
+
+        fecha_txt = self.vars["Fecha"].get().strip()
+        fotos_guardadas = self._copiar_fotos_a_carpeta(self.fotos_pendientes, id_persona, fecha_txt)
+
         fila = {
+            "ID_Persona": id_persona,
             "Nombre": nombre,
             "Edad": self.vars["Edad"].get().strip(),
-            "Fecha": self.vars["Fecha"].get().strip(),
+            "Fecha": fecha_txt,
             "Lugar": self.vars["Lugar"].get().strip(),
             "Contacto": self.vars["Contacto"].get().strip(),
             "Dato": self.vars["Dato"].get().strip(),
@@ -320,20 +461,51 @@ class AppRegistro:
         self.var_k.set(False)
         self.var_s.set(False)
         self.var_f.set(False)
+        self.forzar_nuevo_id = False
+        self.coincidencia_actual = None
+        self.match_frame.grid_remove()
         self._limpiar_fotos_pendientes()
 
         self._cargar_registros()
-        messagebox.showinfo("Guardado", "Registro añadido a datos.csv y fotos guardadas.")
+        messagebox.showinfo("Guardado", f"Guardado con {id_persona} en datos.csv y carpeta fotos.")
 
     def _cargar_registros(self) -> None:
         self._asegurar_csv()
         self.registros.clear()
+        hubo_migracion_id = False
+
+        # Mapa rápido por (nombre, contacto) para asignar ID coherente si había filas antiguas sin ID
+        mapa_antiguos: dict[tuple[str, str], str] = {}
+        max_num = 0
+
+        filas_crudas: list[dict[str, str]] = []
         with open(CSV_FILE, mode="r", newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f, delimiter=";")
             for row in reader:
                 limpia = {col: (row.get(col) or "").strip() for col in COLUMNAS}
                 if any(limpia.values()):
-                    self.registros.append(limpia)
+                    filas_crudas.append(limpia)
+                    m = re.fullmatch(r"PER-(\d+)", limpia["ID_Persona"].upper())
+                    if m:
+                        max_num = max(max_num, int(m.group(1)))
+
+        for limpia in filas_crudas:
+            if not limpia["ID_Persona"]:
+                clave = (limpia["Nombre"].lower(), limpia["Contacto"].lower())
+                if clave in mapa_antiguos:
+                    limpia["ID_Persona"] = mapa_antiguos[clave]
+                else:
+                    max_num += 1
+                    nuevo_id = f"PER-{max_num:04d}"
+                    limpia["ID_Persona"] = nuevo_id
+                    mapa_antiguos[clave] = nuevo_id
+                hubo_migracion_id = True
+            self.registros.append(limpia)
+
+        if hubo_migracion_id:
+            self._sobrescribir_csv()
+
+        self._actualizar_etiqueta_id()
         self._refrescar_lista()
 
     def _sobrescribir_csv(self) -> None:
@@ -445,7 +617,7 @@ class AppRegistro:
             info = ttk.Frame(card)
             info.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-            cabecera = f"{reg.get('Nombre', '')}"
+            cabecera = f"[{reg.get('ID_Persona', '')}] {reg.get('Nombre', '')}"
             if reg.get("Edad"):
                 cabecera += f"  ·  {reg['Edad']} años"
             if reg.get("Fecha"):
@@ -477,13 +649,13 @@ class AppRegistro:
     def _abrir_detalle(self, indice: int) -> None:
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
-        win.title(f"Ficha: {reg.get('Nombre', 'Registro')}")
+        win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
         win.geometry("760x560")
 
         top = ttk.Frame(win, padding=14)
         top.pack(fill=tk.X)
 
-        for campo in ["Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF"]:
+        for campo in ["ID_Persona", "Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF"]:
             valor = reg.get(campo, "") or "—"
             ttk.Label(top, text=f"{campo}:", font=("Segoe UI", 9, "bold")).grid(
                 row=len(top.grid_slaves()) // 2, column=0, sticky=tk.W, padx=(0, 8), pady=2
@@ -528,7 +700,11 @@ class AppRegistro:
                 filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.webp *.bmp *.gif"), ("Todos", "*.*")],
             )
             if nuevas:
-                copiadas = self._copiar_fotos_a_carpeta([Path(x) for x in nuevas], reg.get("Nombre", "persona"))
+                copiadas = self._copiar_fotos_a_carpeta(
+                    [Path(x) for x in nuevas],
+                    reg.get("ID_Persona") or self._siguiente_id_persona(),
+                    reg.get("Fecha") or datetime.now().strftime("%Y-%m-%d"),
+                )
                 actuales = [p for p in reg.get("Fotos", "").split("|") if p]
                 reg["Fotos"] = "|".join(actuales + copiadas)
                 self._sobrescribir_csv()
