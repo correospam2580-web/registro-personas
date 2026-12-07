@@ -1,6 +1,7 @@
 import csv
 import os
 import shutil
+import sys
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,11 @@ try:
 except ImportError:
     HAS_PIL = False
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+
 FOTOS_DIR = BASE_DIR / "fotos"
 CSV_FILE = BASE_DIR / "datos.csv"
 
