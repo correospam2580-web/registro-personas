@@ -3,7 +3,7 @@ import os
 import shutil
 import sys
 import tkinter as tk
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import webbrowser
@@ -25,12 +25,25 @@ CSV_FILE = BASE_DIR / "datos.csv"
 COLUMNAS = ["Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF", "Fotos"]
 
 
+def parsear_fecha(valor: str) -> date | None:
+    texto = (valor or "").strip()
+    if not texto:
+        return None
+    formatos = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y")
+    for fmt in formatos:
+        try:
+            return datetime.strptime(texto, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Registro de Personas - Base Local CSV")
-        self.root.geometry("1180x700")
-        self.root.minsize(980, 580)
+        self.root.geometry("1220x720")
+        self.root.minsize(1020, 600)
 
         FOTOS_DIR.mkdir(exist_ok=True)
         self._asegurar_csv()
@@ -135,33 +148,63 @@ class AppRegistro:
 
         left_frame.columnconfigure(1, weight=1)
 
-        # Panel derecho: buscador, filtros y lista de personas (1 foto por persona)
+        # Panel derecho: buscador, filtros, fechas, orden y lista de personas
         right_frame = ttk.Labelframe(main_pane, text=" Personas registradas (clic para ver todas las fotos) ", padding=10)
         main_pane.add(right_frame, weight=3)
 
         filtros_frame = ttk.Frame(right_frame)
-        filtros_frame.pack(fill=tk.X, pady=(0, 8))
+        filtros_frame.pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Label(filtros_frame, text="Buscar:").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(filtros_frame, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
         self.var_buscar.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(filtros_frame, textvariable=self.var_buscar, width=26).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Entry(filtros_frame, textvariable=self.var_buscar, width=22).pack(side=tk.LEFT, padx=(0, 10))
 
-        ttk.Label(filtros_frame, text="Filtrar KSF:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(filtros_frame, text="KSF:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_ksf = tk.StringVar(value="Todos")
         combo_ksf = ttk.Combobox(
             filtros_frame,
             textvariable=self.var_filtro_ksf,
             values=["Todos", "Sin KSF", "Contiene K", "Contiene S", "Contiene F"],
             state="readonly",
-            width=13,
+            width=12,
         )
-        combo_ksf.pack(side=tk.LEFT)
+        combo_ksf.pack(side=tk.LEFT, padx=(0, 10))
         combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Button(
             filtros_frame, text="Recargar CSV", command=self._cargar_registros
         ).pack(side=tk.RIGHT)
+
+        # Segunda fila de filtros: rango de fechas y orden cronológico
+        fechas_frame = ttk.Frame(right_frame)
+        fechas_frame.pack(fill=tk.X, pady=(0, 8))
+
+        ttk.Label(fechas_frame, text="Desde:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_fecha_desde = tk.StringVar()
+        self.var_fecha_desde.trace_add("write", lambda *_: self._refrescar_lista())
+        ttk.Entry(fechas_frame, textvariable=self.var_fecha_desde, width=12).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Label(fechas_frame, text="Hasta:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_fecha_hasta = tk.StringVar()
+        self.var_fecha_hasta.trace_add("write", lambda *_: self._refrescar_lista())
+        ttk.Entry(fechas_frame, textvariable=self.var_fecha_hasta, width=12).pack(side=tk.LEFT, padx=(0, 6))
+
+        ttk.Button(
+            fechas_frame, text="Limpiar fechas", command=self._limpiar_fechas
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        ttk.Label(fechas_frame, text="Orden:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_orden_fecha = tk.StringVar(value="Más antiguo → Más nuevo")
+        combo_orden = ttk.Combobox(
+            fechas_frame,
+            textvariable=self.var_orden_fecha,
+            values=["Más antiguo → Más nuevo", "Más nuevo → Más antiguo"],
+            state="readonly",
+            width=22,
+        )
+        combo_orden.pack(side=tk.LEFT)
+        combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         # Contenedor scrollable para tarjetas de personas
         canvas_container = ttk.Frame(right_frame)
@@ -181,6 +224,11 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+    def _limpiar_fechas(self) -> None:
+        self.var_fecha_desde.set("")
+        self.var_fecha_hasta.set("")
+        self._refrescar_lista()
 
     def _on_mousewheel(self, event: tk.Event) -> None:
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
@@ -334,6 +382,21 @@ class AppRegistro:
         if filtro == "Contiene F" and "F" not in ksf_val:
             return False
 
+        fecha_reg = parsear_fecha(reg.get("Fecha", ""))
+        desde_txt = self.var_fecha_desde.get().strip()
+        hasta_txt = self.var_fecha_hasta.get().strip()
+
+        fecha_desde = parsear_fecha(desde_txt) if desde_txt else None
+        fecha_hasta = parsear_fecha(hasta_txt) if hasta_txt else None
+
+        if fecha_desde or fecha_hasta:
+            if fecha_reg is None:
+                return False
+            if fecha_desde and fecha_reg < fecha_desde:
+                return False
+            if fecha_hasta and fecha_reg > fecha_hasta:
+                return False
+
         return True
 
     def _refrescar_lista(self) -> None:
@@ -341,17 +404,28 @@ class AppRegistro:
             widget.destroy()
         self._refs_imagenes.clear()
 
-        filtrados = [r for r in self.registros if self._pasa_filtros(r)]
-        if not filtrados:
+        pares_filtrados: list[tuple[int, dict[str, str]]] = [
+            (idx, reg) for idx, reg in enumerate(self.registros) if self._pasa_filtros(reg)
+        ]
+
+        descendente = self.var_orden_fecha.get().startswith("Más nuevo")
+
+        def clave_orden(par: tuple[int, dict[str, str]]):
+            idx, reg = par
+            f = parsear_fecha(reg.get("Fecha", ""))
+            if f is None:
+                return (1, date.max if not descendente else date.min, idx)
+            return (0, f, idx)
+
+        pares_filtrados.sort(key=clave_orden, reverse=descendente)
+
+        if not pares_filtrados:
             ttk.Label(
                 self.lista_inner, text="No hay registros que coincidan.", foreground="#666666"
             ).pack(pady=20, padx=10)
             return
 
-        for indice_real, reg in enumerate(self.registros):
-            if not self._pasa_filtros(reg):
-                continue
-
+        for indice_real, reg in pares_filtrados:
             card = ttk.Frame(self.lista_inner, relief=tk.GROOVE, borderwidth=1, padding=8)
             card.pack(fill=tk.X, padx=4, pady=4)
 
