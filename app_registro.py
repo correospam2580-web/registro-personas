@@ -23,7 +23,19 @@ else:
 FOTOS_DIR = BASE_DIR / "fotos"
 CSV_FILE = BASE_DIR / "datos.csv"
 
-COLUMNAS = ["ID_Persona", "Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF", "Fotos"]
+COLUMNAS = [
+    "ID_Persona",
+    "Nombre",
+    "Edad",
+    "Fecha",
+    "Lugar",
+    "Contacto",
+    "Dato",
+    "Valoracion",
+    "Repetirias",
+    "KSF",
+    "Fotos",
+]
 
 # Paleta moderna clara
 BG_APP = "#F3F5F8"
@@ -60,12 +72,48 @@ def formatear_fecha_archivo(valor: str) -> str:
     return limpio or datetime.now().strftime("%Y-%m-%d")
 
 
+def construir_ksf_texto(tiene_k: bool, tiene_s: bool, var_s: str, tiene_f: bool, var_f: str) -> str:
+    partes: list[str] = []
+    if tiene_k:
+        partes.append("K")
+    if tiene_s:
+        s_limpio = (var_s or "S").strip().upper()
+        partes.append(s_limpio if s_limpio in {"S", "SH", "SM"} else "S")
+    if tiene_f:
+        f_limpio = (var_f or "F").strip().upper()
+        partes.append(f_limpio if f_limpio in {"F", "FM", "FH"} else "F")
+    return "-".join(partes)
+
+
+def parsear_ksf_texto(ksf_raw: str) -> tuple[bool, bool, str, bool, str]:
+    txt = (ksf_raw or "").strip().upper()
+    tiene_k = bool(re.search(r"(?:^|[-,\s/])K(?:$|[-,\s/])", txt)) or txt == "K"
+
+    tiene_s = False
+    var_s = "S"
+    for cand in ("SH", "SM", "S"):
+        if re.search(rf"(?:^|[-,\s/]){cand}(?:$|[-,\s/])", txt) or cand in txt.replace("-", " ").split():
+            tiene_s = True
+            var_s = cand
+            break
+
+    tiene_f = False
+    var_f = "F"
+    for cand in ("FM", "FH", "F"):
+        if re.search(rf"(?:^|[-,\s/]){cand}(?:$|[-,\s/])", txt) or cand in txt.replace("-", " ").split():
+            tiene_f = True
+            var_f = cand
+            break
+
+    return tiene_k, tiene_s, var_s, tiene_f, var_f
+
+
 class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Registro de Personas")
-        self.root.geometry("1280x760")
-        self.root.minsize(1060, 640)
+        self.root.geometry("1300x780")
+        self.root.minsize(1080, 650)
         self.root.configure(bg=BG_APP)
 
         FOTOS_DIR.mkdir(exist_ok=True)
@@ -91,24 +139,6 @@ class AppRegistro:
         style.configure("TFrame", background=BG_APP)
         style.configure("Card.TFrame", background=BG_CARD)
         style.configure("TLabel", background=BG_APP, foreground=TEXT_MAIN)
-        style.configure("Card.TLabel", background=BG_CARD, foreground=TEXT_MAIN)
-        style.configure("Muted.TLabel", background=BG_APP, foreground=TEXT_MUTED)
-        style.configure("CardMuted.TLabel", background=BG_CARD, foreground=TEXT_MUTED)
-
-        style.configure(
-            "Panel.TLabelframe",
-            background=BG_CARD,
-            bordercolor=BORDER_SUBTLE,
-            relief="solid",
-            borderwidth=1,
-        )
-        style.configure(
-            "Panel.TLabelframe.Label",
-            background=BG_CARD,
-            foreground=TEXT_MAIN,
-            font=("Segoe UI", 10, "bold"),
-        )
-
         style.configure("TEntry", fieldbackground="#FFFFFF", bordercolor=BORDER_SUBTLE, padding=5)
         style.configure("TCombobox", fieldbackground="#FFFFFF", bordercolor=BORDER_SUBTLE, padding=4)
         style.configure("TCheckbutton", background=BG_CARD, foreground=TEXT_MAIN)
@@ -164,8 +194,9 @@ class AppRegistro:
         return f"PER-{max_num + 1:04d}"
 
     def _construir_interfaz(self) -> None:
-        # Barra superior moderna
-        header = tk.Frame(self.root, bg=BG_CARD, height=52, highlightbackground=BORDER_SUBTLE, highlightthickness=1)
+        header = tk.Frame(
+            self.root, bg=BG_CARD, height=52, highlightbackground=BORDER_SUBTLE, highlightthickness=1
+        )
         header.pack(fill=tk.X, padx=12, pady=(10, 0))
         header.pack_propagate(False)
 
@@ -187,7 +218,6 @@ class AppRegistro:
 
         self.lbl_toast = tk.Label(header, text="", font=("Segoe UI", 9, "bold"), padx=8, pady=4)
 
-        # Contenedor principal dividido en 2 paneles
         main_pane = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         main_pane.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
 
@@ -198,7 +228,7 @@ class AppRegistro:
         main_pane.add(left_outer, weight=1)
 
         top_form = tk.Frame(left_outer, bg=BG_CARD)
-        top_form.grid(row=0, column=0, columnspan=3, sticky=tk.EW, pady=(0, 10))
+        top_form.grid(row=0, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
 
         tk.Label(
             top_form, text="Nuevo registro", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 11, "bold")
@@ -219,15 +249,20 @@ class AppRegistro:
             top_form, text="ID nuevo", style="Soft.TButton", command=self._pedir_id_nuevo
         ).pack(side=tk.RIGHT)
 
-        # Banner de persona ya registrada
         self.match_frame = tk.Frame(
             left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=10, pady=8
         )
-        self.match_frame.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(0, 10))
+        self.match_frame.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
         self.match_frame.grid_remove()
 
         self.lbl_match_info = tk.Label(
-            self.match_frame, text="", bg=ACCENT_SOFT, fg=TEXT_MAIN, wraplength=280, justify=tk.LEFT, font=("Segoe UI", 9)
+            self.match_frame,
+            text="",
+            bg=ACCENT_SOFT,
+            fg=TEXT_MAIN,
+            wraplength=280,
+            justify=tk.LEFT,
+            font=("Segoe UI", 9),
         )
         self.lbl_match_info.pack(anchor=tk.W)
 
@@ -253,7 +288,7 @@ class AppRegistro:
             fila = offset_filas + idx
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
-            ).grid(row=fila, column=0, sticky=tk.W, pady=(0, 7), padx=(0, 8))
+            ).grid(row=fila, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8))
 
             var = tk.StringVar()
             if clave == "Fecha":
@@ -262,7 +297,7 @@ class AppRegistro:
                 var.trace_add("write", lambda *_: self._comprobar_coincidencia())
             self.vars[clave] = var
             entry = ttk.Entry(left_outer, textvariable=var, width=30)
-            entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 7))
+            entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
 
         ttk.Button(
             left_outer,
@@ -270,25 +305,83 @@ class AppRegistro:
             style="Soft.TButton",
             width=5,
             command=lambda: self.vars["Fecha"].set(datetime.now().strftime("%Y-%m-%d")),
-        ).grid(row=offset_filas + 2, column=2, padx=(6, 0), pady=(0, 7))
+        ).grid(row=offset_filas + 2, column=2, padx=(6, 0), pady=(0, 6))
 
-        # Casillas KSF
-        fila_ksf = offset_filas + len(campos_texto)
+        fila_extra_1 = offset_filas + len(campos_texto)
+        tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
+            row=fila_extra_1, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8)
+        )
+        self.var_valoracion = tk.StringVar(value="")
+        combo_val = ttk.Combobox(
+            left_outer,
+            textvariable=self.var_valoracion,
+            values=["", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+            state="readonly",
+            width=12,
+        )
+        combo_val.grid(row=fila_extra_1, column=1, sticky=tk.W, pady=(0, 6))
+
+        fila_extra_2 = fila_extra_1 + 1
+        tk.Label(left_outer, text="¿Repetirías?", bg=BG_CARD, fg=TEXT_MUTED).grid(
+            row=fila_extra_2, column=0, sticky=tk.W, pady=(0, 8), padx=(0, 8)
+        )
+        rep_frame = tk.Frame(left_outer, bg=BG_CARD)
+        rep_frame.grid(row=fila_extra_2, column=1, columnspan=2, sticky=tk.W, pady=(0, 8))
+
+        self.var_repetirias = tk.StringVar(value="")
+        for opcion in ("Sí", "No", "Quizás"):
+            ttk.Radiobutton(rep_frame, text=opcion, variable=self.var_repetirias, value=opcion).pack(
+                side=tk.LEFT, padx=(0, 10)
+            )
+        ttk.Button(
+            rep_frame,
+            text="×",
+            style="Soft.TButton",
+            width=2,
+            command=lambda: self.var_repetirias.set(""),
+        ).pack(side=tk.LEFT)
+
+        fila_ksf = fila_extra_2 + 1
         tk.Label(left_outer, text="Etiquetas KSF", bg=BG_CARD, fg=TEXT_MUTED).grid(
-            row=fila_ksf, column=0, sticky=tk.W, pady=(2, 8), padx=(0, 8)
+            row=fila_ksf, column=0, sticky=tk.NW, pady=(2, 8), padx=(0, 8)
         )
         ksf_frame = tk.Frame(left_outer, bg=BG_CARD)
         ksf_frame.grid(row=fila_ksf, column=1, columnspan=2, sticky=tk.W, pady=(2, 8))
 
         self.var_k = tk.BooleanVar(value=False)
         self.var_s = tk.BooleanVar(value=False)
+        self.var_s_sub = tk.StringVar(value="S")
         self.var_f = tk.BooleanVar(value=False)
+        self.var_f_sub = tk.StringVar(value="F")
 
-        ttk.Checkbutton(ksf_frame, text="K", variable=self.var_k).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Checkbutton(ksf_frame, text="S", variable=self.var_s).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Checkbutton(ksf_frame, text="F", variable=self.var_f).pack(side=tk.LEFT)
+        ttk.Checkbutton(ksf_frame, text="K", variable=self.var_k).pack(anchor=tk.W)
 
-        # Fotografías + miniaturas previas interactivas
+        fila_s = tk.Frame(ksf_frame, bg=BG_CARD)
+        fila_s.pack(anchor=tk.W, pady=(3, 0))
+        ttk.Checkbutton(fila_s, text="S", variable=self.var_s).pack(side=tk.LEFT)
+        combo_s = ttk.Combobox(
+            fila_s,
+            textvariable=self.var_s_sub,
+            values=["S", "SH", "SM"],
+            state="readonly",
+            width=6,
+        )
+        combo_s.pack(side=tk.LEFT, padx=(6, 0))
+        combo_s.bind("<<ComboboxSelected>>", lambda _e: self.var_s.set(True))
+
+        fila_f = tk.Frame(ksf_frame, bg=BG_CARD)
+        fila_f.pack(anchor=tk.W, pady=(3, 0))
+        ttk.Checkbutton(fila_f, text="F", variable=self.var_f).pack(side=tk.LEFT)
+        combo_f = ttk.Combobox(
+            fila_f,
+            textvariable=self.var_f_sub,
+            values=["F", "FM", "FH"],
+            state="readonly",
+            width=6,
+        )
+        combo_f.pack(side=tk.LEFT, padx=(6, 0))
+        combo_f.bind("<<ComboboxSelected>>", lambda _e: self.var_f.set(True))
+
         fila_fotos = fila_ksf + 1
         tk.Label(left_outer, text="Fotografías", bg=BG_CARD, fg=TEXT_MUTED).grid(
             row=fila_fotos, column=0, sticky=tk.NW, pady=(4, 6), padx=(0, 8)
@@ -304,7 +397,7 @@ class AppRegistro:
         ).pack(side=tk.LEFT, padx=(6, 0))
 
         self.preview_fotos_frame = tk.Frame(left_outer, bg=BG_CARD)
-        self.preview_fotos_frame.grid(row=fila_fotos + 1, column=0, columnspan=3, sticky=tk.EW, pady=(2, 10))
+        self.preview_fotos_frame.grid(row=fila_fotos + 1, column=0, columnspan=3, sticky=tk.EW, pady=(2, 8))
 
         self.lbl_fotos_sel = tk.Label(
             self.preview_fotos_frame, text="Ninguna foto seleccionada", bg=BG_CARD, fg=TEXT_MUTED
@@ -326,7 +419,6 @@ class AppRegistro:
         )
         main_pane.add(right_outer, weight=3)
 
-        # Barra de filtros
         filtros_box = tk.Frame(right_outer, bg=BG_APP, padx=10, pady=8)
         filtros_box.pack(fill=tk.X, pady=(0, 8))
 
@@ -336,31 +428,43 @@ class AppRegistro:
         ttk.Label(fila1, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
         self.var_buscar.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(fila1, textvariable=self.var_buscar, width=24).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Entry(fila1, textvariable=self.var_buscar, width=22).pack(side=tk.LEFT, padx=(0, 10))
 
         ttk.Label(fila1, text="KSF:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_ksf = tk.StringVar(value="Todos")
         combo_ksf = ttk.Combobox(
             fila1,
             textvariable=self.var_filtro_ksf,
-            values=["Todos", "Sin KSF", "Contiene K", "Contiene S", "Contiene F"],
+            values=[
+                "Todos",
+                "Sin KSF",
+                "Contiene K",
+                "Contiene S (S/SH/SM)",
+                "S",
+                "SH",
+                "SM",
+                "Contiene F (F/FM/FH)",
+                "F",
+                "FM",
+                "FH",
+            ],
             state="readonly",
-            width=12,
+            width=18,
         )
-        combo_ksf.pack(side=tk.LEFT, padx=(0, 12))
+        combo_ksf.pack(side=tk.LEFT, padx=(0, 10))
         combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
-        ttk.Label(fila1, text="Orden:").pack(side=tk.LEFT, padx=(0, 4))
-        self.var_orden_fecha = tk.StringVar(value="Más nuevo → Más antiguo")
-        combo_orden = ttk.Combobox(
+        ttk.Label(fila1, text="Repetirías:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_filtro_rep = tk.StringVar(value="Todos")
+        combo_rep = ttk.Combobox(
             fila1,
-            textvariable=self.var_orden_fecha,
-            values=["Más nuevo → Más antiguo", "Más antiguo → Más nuevo"],
+            textvariable=self.var_filtro_rep,
+            values=["Todos", "Sí", "No", "Quizás"],
             state="readonly",
-            width=22,
+            width=10,
         )
-        combo_orden.pack(side=tk.LEFT)
-        combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        combo_rep.pack(side=tk.LEFT)
+        combo_rep.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         fila2 = tk.Frame(filtros_box, bg=BG_APP)
         fila2.pack(fill=tk.X)
@@ -368,23 +472,36 @@ class AppRegistro:
         ttk.Label(fila2, text="Desde:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_desde = tk.StringVar()
         self.var_fecha_desde.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(fila2, textvariable=self.var_fecha_desde, width=12).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Entry(fila2, textvariable=self.var_fecha_desde, width=11).pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(fila2, text="Hasta:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_hasta = tk.StringVar()
         self.var_fecha_hasta.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(fila2, textvariable=self.var_fecha_hasta, width=12).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Entry(fila2, textvariable=self.var_fecha_hasta, width=11).pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(fila2, text="Orden:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_orden_fecha = tk.StringVar(value="Más nuevo → Más antiguo")
+        combo_orden = ttk.Combobox(
+            fila2,
+            textvariable=self.var_orden_fecha,
+            values=["Más nuevo → Más antiguo", "Más antiguo → Más nuevo"],
+            state="readonly",
+            width=21,
+        )
+        combo_orden.pack(side=tk.LEFT)
+        combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Button(
             fila2, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros
         ).pack(side=tk.RIGHT)
 
+        fila3 = tk.Frame(right_outer, bg=BG_CARD)
+        fila3.pack(fill=tk.X, pady=(0, 6))
         self.lbl_contador = tk.Label(
-            fila2, text="Mostrando 0 de 0 registros", bg=BG_APP, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")
+            fila3, text="Mostrando 0 de 0 registros", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")
         )
-        self.lbl_contador.pack(side=tk.LEFT, padx=(4, 0))
+        self.lbl_contador.pack(side=tk.LEFT)
 
-        # Lista scrollable
         canvas_container = tk.Frame(right_outer, bg=BG_CARD)
         canvas_container.pack(fill=tk.BOTH, expand=True)
 
@@ -410,6 +527,7 @@ class AppRegistro:
     def _limpiar_todos_filtros(self) -> None:
         self.var_buscar.set("")
         self.var_filtro_ksf.set("Todos")
+        self.var_filtro_rep.set("Todos")
         self.var_fecha_desde.set("")
         self.var_fecha_hasta.set("")
         self._refrescar_lista()
@@ -515,14 +633,13 @@ class AppRegistro:
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def _obtener_ksf_texto(self) -> str:
-        partes = []
-        if self.var_k.get():
-            partes.append("K")
-        if self.var_s.get():
-            partes.append("S")
-        if self.var_f.get():
-            partes.append("F")
-        return "".join(partes)
+        return construir_ksf_texto(
+            self.var_k.get(),
+            self.var_s.get(),
+            self.var_s_sub.get(),
+            self.var_f.get(),
+            self.var_f_sub.get(),
+        )
 
     def _seleccionar_fotos(self) -> None:
         rutas = filedialog.askopenfilenames(
@@ -572,7 +689,9 @@ class AppRegistro:
         strip.pack(fill=tk.X)
 
         for ruta in self.fotos_pendientes[:5]:
-            item = tk.Frame(strip, bg=BG_APP, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=3, pady=3)
+            item = tk.Frame(
+                strip, bg=BG_APP, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=3, pady=3
+            )
             item.pack(side=tk.LEFT, padx=(0, 6))
 
             thumb = self._cargar_miniatura_abs(ruta, (46, 46), self._refs_preview_form)
@@ -644,6 +763,8 @@ class AppRegistro:
             "Lugar": self.vars["Lugar"].get().strip(),
             "Contacto": self.vars["Contacto"].get().strip(),
             "Dato": self.vars["Dato"].get().strip(),
+            "Valoracion": self.var_valoracion.get().strip(),
+            "Repetirias": self.var_repetirias.get().strip(),
             "KSF": self._obtener_ksf_texto(),
             "Fotos": "|".join(fotos_guardadas),
         }
@@ -657,9 +778,13 @@ class AppRegistro:
                 var.set(datetime.now().strftime("%Y-%m-%d"))
             else:
                 var.set("")
+        self.var_valoracion.set("")
+        self.var_repetirias.set("")
         self.var_k.set(False)
         self.var_s.set(False)
+        self.var_s_sub.set("S")
         self.var_f.set(False)
+        self.var_f_sub.set("F")
         self.forzar_nuevo_id = False
         self.coincidencia_actual = None
         self.match_frame.grid_remove()
@@ -671,7 +796,7 @@ class AppRegistro:
     def _cargar_registros(self) -> None:
         self._asegurar_csv()
         self.registros.clear()
-        hubo_migracion_id = False
+        hubo_migracion = False
 
         mapa_antiguos: dict[tuple[str, str], str] = {}
         max_num = 0
@@ -679,6 +804,9 @@ class AppRegistro:
         filas_crudas: list[dict[str, str]] = []
         with open(CSV_FILE, mode="r", newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f, delimiter=";")
+            encabezados_csv = reader.fieldnames or []
+            if any(col not in encabezados_csv for col in COLUMNAS):
+                hubo_migracion = True
             for row in reader:
                 limpia = {col: (row.get(col) or "").strip() for col in COLUMNAS}
                 if any(limpia.values()):
@@ -697,10 +825,10 @@ class AppRegistro:
                     nuevo_id = f"PER-{max_num:04d}"
                     limpia["ID_Persona"] = nuevo_id
                     mapa_antiguos[clave] = nuevo_id
-                hubo_migracion_id = True
+                hubo_migracion = True
             self.registros.append(limpia)
 
-        if hubo_migracion_id:
+        if hubo_migracion:
             self._sobrescribir_csv()
 
         self._actualizar_etiqueta_id()
@@ -743,6 +871,7 @@ class AppRegistro:
         return bool(
             self.var_buscar.get().strip()
             or self.var_filtro_ksf.get() != "Todos"
+            or self.var_filtro_rep.get() != "Todos"
             or self.var_fecha_desde.get().strip()
             or self.var_fecha_hasta.get().strip()
         )
@@ -754,15 +883,26 @@ class AppRegistro:
             if texto not in combinado:
                 return False
 
-        ksf_val = reg.get("KSF", "")
+        rep_filtro = self.var_filtro_rep.get()
+        if rep_filtro != "Todos" and (reg.get("Repetirias") or "") != rep_filtro:
+            return False
+
+        ksf_val = (reg.get("KSF") or "").upper()
+        _, tiene_s, var_s, tiene_f, var_f = parsear_ksf_texto(ksf_val)
+        tiene_k = bool(re.search(r"(?:^|[-,\s/])K(?:$|[-,\s/])", ksf_val)) or ksf_val == "K"
+
         filtro = self.var_filtro_ksf.get()
         if filtro == "Sin KSF" and ksf_val != "":
             return False
-        if filtro == "Contiene K" and "K" not in ksf_val:
+        if filtro == "Contiene K" and not tiene_k:
             return False
-        if filtro == "Contiene S" and "S" not in ksf_val:
+        if filtro == "Contiene S (S/SH/SM)" and not tiene_s:
             return False
-        if filtro == "Contiene F" and "F" not in ksf_val:
+        if filtro in {"S", "SH", "SM"} and not (tiene_s and var_s == filtro):
+            return False
+        if filtro == "Contiene F (F/FM/FH)" and not tiene_f:
+            return False
+        if filtro in {"F", "FM", "FH"} and not (tiene_f and var_f == filtro):
             return False
 
         fecha_reg = parsear_fecha(reg.get("Fecha", ""))
@@ -857,7 +997,6 @@ class AppRegistro:
             info = tk.Frame(card, bg=BG_CARD)
             info.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-            # Línea superior con badge de ID, nombre, edad, fecha y badges KSF
             top_row = tk.Frame(info, bg=BG_CARD)
             top_row.pack(fill=tk.X)
 
@@ -883,6 +1022,33 @@ class AppRegistro:
             )
             lbl_titulo.pack(side=tk.LEFT)
 
+            if reg.get("Valoracion"):
+                badge_val = tk.Label(
+                    top_row,
+                    text=f"★ {reg['Valoracion']}/10",
+                    bg="#E8F5E9",
+                    fg="#1E6F3B",
+                    font=("Segoe UI", 8, "bold"),
+                    padx=6,
+                    pady=1,
+                )
+                badge_val.pack(side=tk.LEFT, padx=(8, 0))
+
+            if reg.get("Repetirias"):
+                rep_txt = reg["Repetirias"]
+                rep_bg = "#E6F4EA" if rep_txt == "Sí" else ("#FDECEA" if rep_txt == "No" else "#FEF7E0")
+                rep_fg = "#137333" if rep_txt == "Sí" else ("#B3261E" if rep_txt == "No" else "#8A5A00")
+                badge_rep = tk.Label(
+                    top_row,
+                    text=f"Repetirías: {rep_txt}",
+                    bg=rep_bg,
+                    fg=rep_fg,
+                    font=("Segoe UI", 8, "bold"),
+                    padx=6,
+                    pady=1,
+                )
+                badge_rep.pack(side=tk.LEFT, padx=(6, 0))
+
             ksf_val = reg.get("KSF", "")
             if ksf_val:
                 badge_ksf = tk.Label(
@@ -894,7 +1060,7 @@ class AppRegistro:
                     padx=6,
                     pady=1,
                 )
-                badge_ksf.pack(side=tk.LEFT, padx=(8, 0))
+                badge_ksf.pack(side=tk.LEFT, padx=(6, 0))
 
             sublinea = "  |  ".join(
                 parte for parte in [reg.get("Lugar", ""), reg.get("Contacto", ""), reg.get("Dato", "")]
@@ -915,7 +1081,6 @@ class AppRegistro:
             lbl_fot = tk.Label(info, text=txt_fotos, bg=BG_CARD, fg=ACCENT, font=("Segoe UI", 8, "bold"))
             lbl_fot.pack(anchor=tk.W, pady=(3, 0))
 
-            # Botones de acción rápida a la derecha
             right_actions = tk.Frame(card, bg=BG_CARD)
             right_actions.pack(side=tk.RIGHT, padx=(8, 0))
 
@@ -933,7 +1098,6 @@ class AppRegistro:
                 command=lambda idx=indice_real: self._abrir_edicion(idx, None),
             ).pack()
 
-            # Hover interactivo y clic en toda la tarjeta
             widgets_hover = [w for w in (card, info, top_row, lbl_titulo, lbl_sub, lbl_fot, right_actions) if w]
 
             def on_enter(_e, frame_card=card, items=widgets_hover):
@@ -1039,7 +1203,7 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("480x380")
+        win_edit.geometry("500x480")
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
         win_edit.grab_set()
@@ -1053,7 +1217,7 @@ class AppRegistro:
             bg=BG_CARD,
             fg=TEXT_MAIN,
             font=("Segoe UI", 11, "bold"),
-        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 12))
+        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 10))
 
         campos_editables = [
             ("Edad", "Edad"),
@@ -1066,35 +1230,86 @@ class AppRegistro:
 
         for idx, (clave, etiqueta) in enumerate(campos_editables, start=1):
             tk.Label(frame, text=f"{etiqueta}:", bg=BG_CARD, fg=TEXT_MUTED).grid(
-                row=idx, column=0, sticky=tk.W, padx=(0, 10), pady=5
+                row=idx, column=0, sticky=tk.W, padx=(0, 10), pady=4
             )
             var = tk.StringVar(value=reg.get(clave, ""))
             vars_edit[clave] = var
-            ttk.Entry(frame, textvariable=var, width=38).grid(row=idx, column=1, sticky=tk.EW, pady=5)
+            ttk.Entry(frame, textvariable=var, width=38).grid(row=idx, column=1, sticky=tk.EW, pady=4)
 
-        fila_ksf = len(campos_editables) + 1
-        ksf_actual = (reg.get("KSF") or "").upper()
-        var_k_edit = tk.BooleanVar(value="K" in ksf_actual)
-        var_s_edit = tk.BooleanVar(value="S" in ksf_actual)
-        var_f_edit = tk.BooleanVar(value="F" in ksf_actual)
+        fila_val = len(campos_editables) + 1
+        tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(
+            row=fila_val, column=0, sticky=tk.W, padx=(0, 10), pady=4
+        )
+        var_val_edit = tk.StringVar(value=reg.get("Valoracion", ""))
+        ttk.Combobox(
+            frame,
+            textvariable=var_val_edit,
+            values=["", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+            state="readonly",
+            width=12,
+        ).grid(row=fila_val, column=1, sticky=tk.W, pady=4)
+
+        fila_rep = fila_val + 1
+        tk.Label(frame, text="¿Repetirías?:", bg=BG_CARD, fg=TEXT_MUTED).grid(
+            row=fila_rep, column=0, sticky=tk.W, padx=(0, 10), pady=4
+        )
+        rep_edit_box = tk.Frame(frame, bg=BG_CARD)
+        rep_edit_box.grid(row=fila_rep, column=1, sticky=tk.W, pady=4)
+        var_rep_edit = tk.StringVar(value=reg.get("Repetirias", ""))
+        for opcion in ("Sí", "No", "Quizás"):
+            ttk.Radiobutton(rep_edit_box, text=opcion, variable=var_rep_edit, value=opcion).pack(
+                side=tk.LEFT, padx=(0, 10)
+            )
+        ttk.Button(
+            rep_edit_box, text="×", style="Soft.TButton", width=2, command=lambda: var_rep_edit.set("")
+        ).pack(side=tk.LEFT)
+
+        fila_ksf = fila_rep + 1
+        init_k, init_s, init_s_sub, init_f, init_f_sub = parsear_ksf_texto(reg.get("KSF", ""))
+        var_k_edit = tk.BooleanVar(value=init_k)
+        var_s_edit = tk.BooleanVar(value=init_s)
+        var_s_sub_edit = tk.StringVar(value=init_s_sub)
+        var_f_edit = tk.BooleanVar(value=init_f)
+        var_f_sub_edit = tk.StringVar(value=init_f_sub)
 
         tk.Label(frame, text="KSF:", bg=BG_CARD, fg=TEXT_MUTED).grid(
-            row=fila_ksf, column=0, sticky=tk.W, padx=(0, 10), pady=8
+            row=fila_ksf, column=0, sticky=tk.NW, padx=(0, 10), pady=6
         )
-        ksf_box = tk.Frame(frame, bg=BG_CARD)
-        ksf_box.grid(row=fila_ksf, column=1, sticky=tk.W, pady=8)
-        ttk.Checkbutton(ksf_box, text="K", variable=var_k_edit).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Checkbutton(ksf_box, text="S", variable=var_s_edit).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Checkbutton(ksf_box, text="F", variable=var_f_edit).pack(side=tk.LEFT)
+        ksf_edit_box = tk.Frame(frame, bg=BG_CARD)
+        ksf_edit_box.grid(row=fila_ksf, column=1, sticky=tk.W, pady=6)
+
+        ttk.Checkbutton(ksf_edit_box, text="K", variable=var_k_edit).pack(anchor=tk.W)
+
+        s_row = tk.Frame(ksf_edit_box, bg=BG_CARD)
+        s_row.pack(anchor=tk.W, pady=(3, 0))
+        ttk.Checkbutton(s_row, text="S", variable=var_s_edit).pack(side=tk.LEFT)
+        cb_s_edit = ttk.Combobox(
+            s_row, textvariable=var_s_sub_edit, values=["S", "SH", "SM"], state="readonly", width=6
+        )
+        cb_s_edit.pack(side=tk.LEFT, padx=(6, 0))
+        cb_s_edit.bind("<<ComboboxSelected>>", lambda _e: var_s_edit.set(True))
+
+        f_row = tk.Frame(ksf_edit_box, bg=BG_CARD)
+        f_row.pack(anchor=tk.W, pady=(3, 0))
+        ttk.Checkbutton(f_row, text="F", variable=var_f_edit).pack(side=tk.LEFT)
+        cb_f_edit = ttk.Combobox(
+            f_row, textvariable=var_f_sub_edit, values=["F", "FM", "FH"], state="readonly", width=6
+        )
+        cb_f_edit.pack(side=tk.LEFT, padx=(6, 0))
+        cb_f_edit.bind("<<ComboboxSelected>>", lambda _e: var_f_edit.set(True))
 
         def guardar_cambios():
-            ksf_nuevo = "".join(
-                letra for letra, flag in (("K", var_k_edit.get()), ("S", var_s_edit.get()), ("F", var_f_edit.get()))
-                if flag
-            )
             for clave in ("Edad", "Fecha", "Lugar", "Contacto", "Dato"):
                 reg[clave] = vars_edit[clave].get().strip()
-            reg["KSF"] = ksf_nuevo
+            reg["Valoracion"] = var_val_edit.get().strip()
+            reg["Repetirias"] = var_rep_edit.get().strip()
+            reg["KSF"] = construir_ksf_texto(
+                var_k_edit.get(),
+                var_s_edit.get(),
+                var_s_sub_edit.get(),
+                var_f_edit.get(),
+                var_f_sub_edit.get(),
+            )
 
             self._sobrescribir_csv()
             self._refrescar_lista()
@@ -1104,7 +1319,7 @@ class AppRegistro:
                 self._abrir_detalle(indice, win_detalle)
 
         btns = tk.Frame(frame, bg=BG_CARD)
-        btns.grid(row=fila_ksf + 1, column=0, columnspan=2, sticky=tk.EW, pady=(16, 0))
+        btns.grid(row=fila_ksf + 1, column=0, columnspan=2, sticky=tk.EW, pady=(14, 0))
         ttk.Button(btns, text="Guardar cambios", style="Accent.TButton", command=guardar_cambios).pack(side=tk.LEFT)
         ttk.Button(btns, text="Cancelar", style="Soft.TButton", command=win_edit.destroy).pack(side=tk.RIGHT)
 
@@ -1117,10 +1332,9 @@ class AppRegistro:
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
-        win.geometry("820x660")
+        win.geometry("820x680")
         win.configure(bg=BG_APP)
 
-        # Historial rápido de entradas con el mismo ID_Persona
         entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
         if len(entradas_mismo_id) > 1:
             hist_frame = tk.Frame(
@@ -1144,16 +1358,17 @@ class AppRegistro:
                 marcar = "▶ " if es_actual else "• "
                 fec_h = r_entry.get("Fecha") or "Sin fecha"
                 lug_h = r_entry.get("Lugar") or ""
+                val_h = f"★{r_entry['Valoracion']}/10" if r_entry.get("Valoracion") else ""
+                rep_h = f"Rep:{r_entry['Repetirias']}" if r_entry.get("Repetirias") else ""
                 ksf_h = f"[{r_entry['KSF']}]" if r_entry.get("KSF") else ""
                 dato_h = r_entry.get("Dato") or ""
 
                 resumen = f"{marcar}{fec_h}"
-                if lug_h:
-                    resumen += f" · {lug_h}"
-                if ksf_h:
-                    resumen += f" · {ksf_h}"
+                for extra_p in (lug_h, val_h, rep_h, ksf_h):
+                    if extra_p:
+                        resumen += f" · {extra_p}"
                 if dato_h:
-                    resumen += f" — {dato_h[:65]}{'...' if len(dato_h) > 65 else ''}"
+                    resumen += f" — {dato_h[:55]}{'...' if len(dato_h) > 55 else ''}"
 
                 tk.Label(
                     fila_h,
@@ -1174,9 +1389,24 @@ class AppRegistro:
         top = tk.Frame(win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=12)
         top.pack(fill=tk.X, padx=14, pady=(10, 0))
 
-        for row_idx, campo in enumerate(["ID_Persona", "Nombre", "Edad", "Fecha", "Lugar", "Contacto", "Dato", "KSF"]):
-            valor = reg.get(campo, "") or "—"
-            tk.Label(top, text=f"{campo}:", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")).grid(
+        campos_ficha = [
+            ("ID_Persona", "ID_Persona"),
+            ("Nombre", "Nombre"),
+            ("Edad", "Edad"),
+            ("Fecha", "Fecha"),
+            ("Lugar", "Lugar"),
+            ("Contacto", "Contacto"),
+            ("Dato", "Dato"),
+            ("Valoracion", "Valoración (1-10)"),
+            ("Repetirias", "¿Repetirías?"),
+            ("KSF", "KSF"),
+        ]
+
+        for row_idx, (clave, etiqueta) in enumerate(campos_ficha):
+            valor = reg.get(clave, "") or "—"
+            if clave == "Valoracion" and reg.get(clave):
+                valor = f"{reg[clave]} / 10"
+            tk.Label(top, text=f"{etiqueta}:", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")).grid(
                 row=row_idx, column=0, sticky=tk.W, padx=(0, 10), pady=2
             )
             tk.Label(top, text=valor, bg=BG_CARD, fg=TEXT_MAIN, wraplength=540, justify=tk.LEFT).grid(
@@ -1190,7 +1420,6 @@ class AppRegistro:
                 command=lambda u=lugar_val: webbrowser.open(u)
             ).grid(row=0, column=2, padx=10)
 
-        # Galería interactiva (clic en foto abre visor grande)
         gal_frame = tk.Frame(
             win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
         )
@@ -1212,7 +1441,7 @@ class AppRegistro:
             grid_fotos.pack(fill=tk.BOTH, expand=True)
             cols = 3
             for i, ruta_rel in enumerate(fotos_lista):
-                mini = self._crear_miniatura(ruta_rel, (195, 195))
+                mini = self._crear_miniatura(ruta_rel, (185, 185))
                 celda = tk.Frame(
                     grid_fotos,
                     bg=BG_APP,
@@ -1250,15 +1479,32 @@ class AppRegistro:
                 filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.webp *.bmp *.gif"), ("Todos", "*.*")],
             )
             if nuevas:
+                pid_objetivo = (reg.get("ID_Persona") or "").strip().upper()
                 copiadas = self._copiar_fotos_a_carpeta(
                     [Path(x) for x in nuevas],
-                    reg.get("ID_Persona") or self._siguiente_id_persona(),
+                    pid_objetivo or self._siguiente_id_persona(),
                     reg.get("Fecha") or datetime.now().strftime("%Y-%m-%d"),
                 )
-                actuales = [p for p in reg.get("Fotos", "").split("|") if p]
-                reg["Fotos"] = "|".join(actuales + copiadas)
+
+                if pid_objetivo:
+                    entradas_afectadas = [
+                        r for r in self.registros if (r.get("ID_Persona") or "").strip().upper() == pid_objetivo
+                    ]
+                else:
+                    entradas_afectadas = [reg]
+
+                for entrada in entradas_afectadas:
+                    actuales = [p for p in (entrada.get("Fotos") or "").split("|") if p]
+                    for foto_nueva in copiadas:
+                        if foto_nueva not in actuales:
+                            actuales.append(foto_nueva)
+                    entrada["Fotos"] = "|".join(actuales)
+
                 self._sobrescribir_csv()
                 self._refrescar_lista()
+                self._mostrar_toast(
+                    f"Añadidas {len(copiadas)} foto(s) en {len(entradas_afectadas)} entrada(s) de {pid_objetivo or 'la ficha'}"
+                )
                 self._abrir_detalle(indice, win)
 
         def borrar_registro():
