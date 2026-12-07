@@ -1,5 +1,5 @@
+import calendar
 import csv
-import os
 import re
 import shutil
 import sys
@@ -49,6 +49,8 @@ TEXT_MAIN = "#1B2430"
 TEXT_MUTED = "#5A6577"
 SUCCESS_BG = "#E6F4EA"
 SUCCESS_FG = "#137333"
+WARN_BG = "#FEF7E0"
+WARN_FG = "#8A5A00"
 
 
 def parsear_fecha(valor: str) -> date | None:
@@ -108,6 +110,120 @@ def parsear_ksf_texto(ksf_raw: str) -> tuple[bool, bool, str, bool, str]:
     return tiene_k, tiene_s, var_s, tiene_f, var_f
 
 
+class SelectorCalendario(tk.Toplevel):
+    MESES = [
+        "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+        "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+    ]
+
+    def __init__(self, padre: tk.Misc, var_destino: tk.StringVar):
+        super().__init__(padre)
+        self.title("Elegir fecha")
+        self.resizable(False, False)
+        self.configure(bg=BG_CARD)
+        self.var_destino = var_destino
+
+        inicial = parsear_fecha(var_destino.get()) or date.today()
+        self.anio = inicial.year
+        self.mes = inicial.month
+        self.dia_sel = inicial.day
+
+        self._construir()
+        self._render_dias()
+
+        self.transient(padre.winfo_toplevel())
+        self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+    def _construir(self) -> None:
+        nav = tk.Frame(self, bg=BG_CARD, padx=10, pady=8)
+        nav.pack(fill=tk.X)
+
+        ttk.Button(nav, text="◀ Año", style="Soft.TButton", command=lambda: self._cambiar_anio(-1)).pack(side=tk.LEFT)
+        ttk.Button(nav, text="◀", style="Soft.TButton", command=lambda: self._cambiar_mes(-1)).pack(side=tk.LEFT, padx=(4, 0))
+
+        self.lbl_titulo = tk.Label(
+            nav, text="", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 10, "bold"), width=18
+        )
+        self.lbl_titulo.pack(side=tk.LEFT, padx=8)
+
+        ttk.Button(nav, text="▶", style="Soft.TButton", command=lambda: self._cambiar_mes(1)).pack(side=tk.LEFT)
+        ttk.Button(nav, text="Año ▶", style="Soft.TButton", command=lambda: self._cambiar_anio(1)).pack(side=tk.LEFT, padx=(4, 0))
+
+        dias_semana = ["Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"]
+        cab = tk.Frame(self, bg=BG_CARD, padx=10)
+        cab.pack(fill=tk.X)
+        for d in dias_semana:
+            tk.Label(cab, text=d, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 8, "bold"), width=4).pack(side=tk.LEFT, padx=1)
+
+        self.grid_dias = tk.Frame(self, bg=BG_CARD, padx=10, pady=6)
+        self.grid_dias.pack()
+
+        pie = tk.Frame(self, bg=BG_APP, padx=10, pady=6)
+        pie.pack(fill=tk.X)
+        ttk.Button(pie, text="Hoy", style="Soft.TButton", command=self._elegir_hoy).pack(side=tk.LEFT)
+        ttk.Button(pie, text="Cerrar", style="Soft.TButton", command=self.destroy).pack(side=tk.RIGHT)
+
+    def _cambiar_mes(self, delta: int) -> None:
+        nuevo_mes = self.mes + delta
+        if nuevo_mes < 1:
+            self.mes = 12
+            self.anio -= 1
+        elif nuevo_mes > 12:
+            self.mes = 1
+            self.anio += 1
+        else:
+            self.mes = nuevo_mes
+        self._render_dias()
+
+    def _cambiar_anio(self, delta: int) -> None:
+        self.anio = max(1900, min(2100, self.anio + delta))
+        self._render_dias()
+
+    def _elegir_hoy(self) -> None:
+        hoy = date.today()
+        self.var_destino.set(hoy.isoformat())
+        self.destroy()
+
+    def _seleccionar_dia(self, dia: int) -> None:
+        elegida = date(self.anio, self.mes, dia)
+        self.var_destino.set(elegida.isoformat())
+        self.destroy()
+
+    def _render_dias(self) -> None:
+        for w in self.grid_dias.winfo_children():
+            w.destroy()
+
+        self.lbl_titulo.config(text=f"{self.MESES[self.mes - 1]} {self.anio}")
+        max_dia = calendar.monthrange(self.anio, self.mes)[1]
+        dia_activo = min(self.dia_sel, max_dia)
+        hoy = date.today()
+
+        cal = calendar.Calendar(firstweekday=0)
+        for r_idx, semana in enumerate(cal.monthdayscalendar(self.anio, self.mes)):
+            for c_idx, dia in enumerate(semana):
+                if dia == 0:
+                    tk.Label(self.grid_dias, text="", bg=BG_CARD, width=4).grid(row=r_idx, column=c_idx, padx=1, pady=1)
+                    continue
+                es_hoy = (self.anio == hoy.year and self.mes == hoy.month and dia == hoy.day)
+                es_sel = (dia == dia_activo)
+                bg_btn = ACCENT if es_sel else (ACCENT_SOFT if es_hoy else BG_APP)
+                fg_btn = "#FFFFFF" if es_sel else (ACCENT if es_hoy else TEXT_MAIN)
+
+                btn = tk.Label(
+                    self.grid_dias,
+                    text=str(dia),
+                    bg=bg_btn,
+                    fg=fg_btn,
+                    font=("Segoe UI", 9, "bold" if (es_sel or es_hoy) else "normal"),
+                    width=4,
+                    pady=4,
+                    cursor="hand2",
+                )
+                btn.grid(row=r_idx, column=c_idx, padx=1, pady=1)
+                btn.bind("<Button-1>", lambda _e, d=dia: self._seleccionar_dia(d))
+
+
 class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -125,10 +241,12 @@ class AppRegistro:
         self.coincidencia_actual: dict[str, str] | None = None
         self.forzar_nuevo_id: bool = False
         self._toast_after_id: str | None = None
+        self._ultimo_hash_backup: str = ""
 
         self._configurar_estilos()
         self._construir_interfaz()
         self._cargar_registros()
+        self.root.protocol("WM_DELETE_WINDOW", self._al_cerrar)
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -169,11 +287,15 @@ class AppRegistro:
             background=[("active", "#DCE4EF")],
         )
 
-    def _mostrar_toast(self, texto: str, es_error: bool = False) -> None:
+    def _mostrar_toast(self, texto: str, es_error: bool = False, es_aviso: bool = False) -> None:
         if self._toast_after_id:
             self.root.after_cancel(self._toast_after_id)
-        bg = "#FDECEA" if es_error else SUCCESS_BG
-        fg = "#B3261E" if es_error else SUCCESS_FG
+        if es_error:
+            bg, fg = "#FDECEA", "#B3261E"
+        elif es_aviso:
+            bg, fg = WARN_BG, WARN_FG
+        else:
+            bg, fg = SUCCESS_BG, SUCCESS_FG
         self.lbl_toast.config(text=f"  {texto}  ", bg=bg, fg=fg)
         self.lbl_toast.pack(side=tk.RIGHT, padx=(8, 0))
         self._toast_after_id = self.root.after(4500, self.lbl_toast.pack_forget)
@@ -209,7 +331,7 @@ class AppRegistro:
         ).pack(side=tk.LEFT)
 
         ttk.Button(
-            header, text="Copia de seguridad", style="Soft.TButton", command=self._hacer_copia_seguridad
+            header, text="Copia de seguridad", style="Soft.TButton", command=lambda: self._hacer_copia_seguridad(silenciosa=False)
         ).pack(side=tk.RIGHT, padx=(6, 12), pady=9)
 
         ttk.Button(
@@ -228,7 +350,7 @@ class AppRegistro:
         main_pane.add(left_outer, weight=1)
 
         top_form = tk.Frame(left_outer, bg=BG_CARD)
-        top_form.grid(row=0, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
+        top_form.grid(row=0, column=0, columnspan=4, sticky=tk.EW, pady=(0, 8))
 
         tk.Label(
             top_form, text="Nuevo registro", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 11, "bold")
@@ -252,7 +374,7 @@ class AppRegistro:
         self.match_frame = tk.Frame(
             left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=10, pady=8
         )
-        self.match_frame.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
+        self.match_frame.grid(row=1, column=0, columnspan=4, sticky=tk.EW, pady=(0, 8))
         self.match_frame.grid_remove()
 
         self.lbl_match_info = tk.Label(
@@ -296,16 +418,24 @@ class AppRegistro:
             if clave in ("Nombre", "Contacto"):
                 var.trace_add("write", lambda *_: self._comprobar_coincidencia())
             self.vars[clave] = var
-            entry = ttk.Entry(left_outer, textvariable=var, width=30)
+            entry = ttk.Entry(left_outer, textvariable=var, width=26)
             entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
 
+        fila_fecha = offset_filas + 2
         ttk.Button(
             left_outer,
             text="Hoy",
             style="Soft.TButton",
-            width=5,
+            width=4,
             command=lambda: self.vars["Fecha"].set(datetime.now().strftime("%Y-%m-%d")),
-        ).grid(row=offset_filas + 2, column=2, padx=(6, 0), pady=(0, 6))
+        ).grid(row=fila_fecha, column=2, padx=(4, 0), pady=(0, 6))
+
+        ttk.Button(
+            left_outer,
+            text="Calendario",
+            style="Soft.TButton",
+            command=lambda: SelectorCalendario(left_outer, self.vars["Fecha"]),
+        ).grid(row=fila_fecha, column=3, padx=(4, 0), pady=(0, 6))
 
         fila_extra_1 = offset_filas + len(campos_texto)
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
@@ -326,7 +456,7 @@ class AppRegistro:
             row=fila_extra_2, column=0, sticky=tk.W, pady=(0, 8), padx=(0, 8)
         )
         rep_frame = tk.Frame(left_outer, bg=BG_CARD)
-        rep_frame.grid(row=fila_extra_2, column=1, columnspan=2, sticky=tk.W, pady=(0, 8))
+        rep_frame.grid(row=fila_extra_2, column=1, columnspan=3, sticky=tk.W, pady=(0, 8))
 
         self.var_repetirias = tk.StringVar(value="")
         for opcion in ("Sí", "No", "Quizás"):
@@ -346,7 +476,7 @@ class AppRegistro:
             row=fila_ksf, column=0, sticky=tk.NW, pady=(2, 8), padx=(0, 8)
         )
         ksf_frame = tk.Frame(left_outer, bg=BG_CARD)
-        ksf_frame.grid(row=fila_ksf, column=1, columnspan=2, sticky=tk.W, pady=(2, 8))
+        ksf_frame.grid(row=fila_ksf, column=1, columnspan=3, sticky=tk.W, pady=(2, 8))
 
         self.var_k = tk.BooleanVar(value=False)
         self.var_s = tk.BooleanVar(value=False)
@@ -387,7 +517,7 @@ class AppRegistro:
             row=fila_fotos, column=0, sticky=tk.NW, pady=(4, 6), padx=(0, 8)
         )
         fotos_btn_frame = tk.Frame(left_outer, bg=BG_CARD)
-        fotos_btn_frame.grid(row=fila_fotos, column=1, columnspan=2, sticky=tk.EW, pady=(2, 6))
+        fotos_btn_frame.grid(row=fila_fotos, column=1, columnspan=3, sticky=tk.EW, pady=(2, 6))
 
         ttk.Button(
             fotos_btn_frame, text="+ Añadir fotos...", style="Soft.TButton", command=self._seleccionar_fotos
@@ -397,7 +527,7 @@ class AppRegistro:
         ).pack(side=tk.LEFT, padx=(6, 0))
 
         self.preview_fotos_frame = tk.Frame(left_outer, bg=BG_CARD)
-        self.preview_fotos_frame.grid(row=fila_fotos + 1, column=0, columnspan=3, sticky=tk.EW, pady=(2, 8))
+        self.preview_fotos_frame.grid(row=fila_fotos + 1, column=0, columnspan=4, sticky=tk.EW, pady=(2, 8))
 
         self.lbl_fotos_sel = tk.Label(
             self.preview_fotos_frame, text="Ninguna foto seleccionada", bg=BG_CARD, fg=TEXT_MUTED
@@ -409,7 +539,7 @@ class AppRegistro:
             text="Guardar registro",
             style="Accent.TButton",
             command=self._guardar_registro,
-        ).grid(row=fila_fotos + 2, column=0, columnspan=3, sticky=tk.EW, pady=(4, 0))
+        ).grid(row=fila_fotos + 2, column=0, columnspan=4, sticky=tk.EW, pady=(4, 0))
 
         left_outer.columnconfigure(1, weight=1)
 
@@ -532,9 +662,20 @@ class AppRegistro:
         self.var_fecha_hasta.set("")
         self._refrescar_lista()
 
-    def _hacer_copia_seguridad(self) -> None:
+    def _estado_actual_firma(self) -> str:
+        partes = [str(len(self.registros))]
+        for r in self.registros:
+            partes.append("|".join(r.get(c, "") for c in COLUMNAS))
+        return "\n".join(partes)
+
+    def _hacer_copia_seguridad(self, silenciosa: bool = False) -> None:
         self._asegurar_csv()
         FOTOS_DIR.mkdir(exist_ok=True)
+
+        if silenciosa:
+            firma = self._estado_actual_firma()
+            if firma == self._ultimo_hash_backup and (BASE_DIR / f"backup_{datetime.now().strftime('%Y-%m-%d')}").exists():
+                return
 
         fecha_hoy = datetime.now().strftime("%Y-%m-%d")
         base_nombre = f"backup_{fecha_hoy}"
@@ -548,11 +689,20 @@ class AppRegistro:
             destino_dir.mkdir(parents=True, exist_ok=False)
             shutil.copy2(CSV_FILE, destino_dir / "datos.csv")
             shutil.copytree(FOTOS_DIR, destino_dir / "fotos")
+            self._ultimo_hash_backup = self._estado_actual_firma()
         except Exception as exc:
-            messagebox.showerror("Error en copia de seguridad", f"No se pudo crear la copia:\n{exc}")
+            if not silenciosa:
+                messagebox.showerror("Error en copia de seguridad", f"No se pudo crear la copia:\n{exc}")
             return
 
-        self._mostrar_toast(f"Copia creada: {destino_dir.name}")
+        if not silenciosa:
+            self._mostrar_toast(f"Copia creada: {destino_dir.name}")
+
+    def _al_cerrar(self) -> None:
+        try:
+            self._hacer_copia_seguridad(silenciosa=True)
+        finally:
+            self.root.destroy()
 
     def _actualizar_etiqueta_id(self) -> None:
         if self.coincidencia_actual and not self.forzar_nuevo_id:
@@ -640,6 +790,33 @@ class AppRegistro:
             self.var_f.get(),
             self.var_f_sub.get(),
         )
+
+    def _normalizar_y_validar_edad_fecha(self, edad_raw: str, fecha_raw: str) -> tuple[str, str]:
+        edad_limpia = (edad_raw or "").strip()
+        fecha_limpia = (fecha_raw or "").strip()
+        avisos: list[str] = []
+
+        if edad_limpia:
+            m = re.search(r"\d+", edad_limpia)
+            if m and m.group(0) == edad_limpia:
+                num_edad = int(edad_limpia)
+                if not (0 < num_edad <= 120):
+                    avisos.append(f"Edad '{edad_limpia}' fuera de rango habitual")
+            else:
+                avisos.append(f"Edad '{edad_limpia}' sin formato numérico")
+
+        fecha_normalizada = fecha_limpia
+        if fecha_limpia:
+            f_parsed = parsear_fecha(fecha_limpia)
+            if f_parsed:
+                fecha_normalizada = f_parsed.isoformat()
+            else:
+                avisos.append(f"Fecha '{fecha_limpia}' con formato no estándar")
+
+        if avisos:
+            self._mostrar_toast("Aviso: " + " · ".join(avisos), es_aviso=True)
+
+        return edad_limpia, fecha_normalizada
 
     def _seleccionar_fotos(self) -> None:
         rutas = filedialog.askopenfilenames(
@@ -752,14 +929,16 @@ class AppRegistro:
         else:
             id_persona = self._siguiente_id_persona()
 
-        fecha_txt = self.vars["Fecha"].get().strip()
-        fotos_guardadas = self._copiar_fotos_a_carpeta(self.fotos_pendientes, id_persona, fecha_txt)
+        edad_limpia, fecha_limpia = self._normalizar_y_validar_edad_fecha(
+            self.vars["Edad"].get(), self.vars["Fecha"].get()
+        )
+        fotos_guardadas = self._copiar_fotos_a_carpeta(self.fotos_pendientes, id_persona, fecha_limpia)
 
         fila = {
             "ID_Persona": id_persona,
             "Nombre": nombre,
-            "Edad": self.vars["Edad"].get().strip(),
-            "Fecha": fecha_txt,
+            "Edad": edad_limpia,
+            "Fecha": fecha_limpia,
             "Lugar": self.vars["Lugar"].get().strip(),
             "Contacto": self.vars["Contacto"].get().strip(),
             "Dato": self.vars["Dato"].get().strip(),
@@ -831,6 +1010,7 @@ class AppRegistro:
         if hubo_migracion:
             self._sobrescribir_csv()
 
+        self._ultimo_hash_backup = self._estado_actual_firma()
         self._actualizar_etiqueta_id()
         self._refrescar_lista()
 
@@ -1036,8 +1216,8 @@ class AppRegistro:
 
             if reg.get("Repetirias"):
                 rep_txt = reg["Repetirias"]
-                rep_bg = "#E6F4EA" if rep_txt == "Sí" else ("#FDECEA" if rep_txt == "No" else "#FEF7E0")
-                rep_fg = "#137333" if rep_txt == "Sí" else ("#B3261E" if rep_txt == "No" else "#8A5A00")
+                rep_bg = "#E6F4EA" if rep_txt == "Sí" else ("#FDECEA" if rep_txt == "No" else WARN_BG)
+                rep_fg = "#137333" if rep_txt == "Sí" else ("#B3261E" if rep_txt == "No" else WARN_FG)
                 badge_rep = tk.Label(
                     top_row,
                     text=f"Repetirías: {rep_txt}",
@@ -1203,10 +1383,11 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("500x480")
+        win_edit.geometry("540x490")
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
         win_edit.grab_set()
+        win_edit.bind("<Escape>", lambda _e: win_edit.destroy())
 
         frame = tk.Frame(win_edit, bg=BG_CARD, padx=16, pady=14)
         frame.pack(fill=tk.BOTH, expand=True)
@@ -1217,7 +1398,7 @@ class AppRegistro:
             bg=BG_CARD,
             fg=TEXT_MAIN,
             font=("Segoe UI", 11, "bold"),
-        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 10))
+        ).grid(row=0, column=0, columnspan=3, sticky=tk.W, pady=(0, 10))
 
         campos_editables = [
             ("Edad", "Edad"),
@@ -1234,7 +1415,14 @@ class AppRegistro:
             )
             var = tk.StringVar(value=reg.get(clave, ""))
             vars_edit[clave] = var
-            ttk.Entry(frame, textvariable=var, width=38).grid(row=idx, column=1, sticky=tk.EW, pady=4)
+            ttk.Entry(frame, textvariable=var, width=34).grid(row=idx, column=1, sticky=tk.EW, pady=4)
+            if clave == "Fecha":
+                ttk.Button(
+                    frame,
+                    text="Calendario",
+                    style="Soft.TButton",
+                    command=lambda v=var: SelectorCalendario(win_edit, v),
+                ).grid(row=idx, column=2, padx=(6, 0), pady=4)
 
         fila_val = len(campos_editables) + 1
         tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(
@@ -1254,7 +1442,7 @@ class AppRegistro:
             row=fila_rep, column=0, sticky=tk.W, padx=(0, 10), pady=4
         )
         rep_edit_box = tk.Frame(frame, bg=BG_CARD)
-        rep_edit_box.grid(row=fila_rep, column=1, sticky=tk.W, pady=4)
+        rep_edit_box.grid(row=fila_rep, column=1, columnspan=2, sticky=tk.W, pady=4)
         var_rep_edit = tk.StringVar(value=reg.get("Repetirias", ""))
         for opcion in ("Sí", "No", "Quizás"):
             ttk.Radiobutton(rep_edit_box, text=opcion, variable=var_rep_edit, value=opcion).pack(
@@ -1276,7 +1464,7 @@ class AppRegistro:
             row=fila_ksf, column=0, sticky=tk.NW, padx=(0, 10), pady=6
         )
         ksf_edit_box = tk.Frame(frame, bg=BG_CARD)
-        ksf_edit_box.grid(row=fila_ksf, column=1, sticky=tk.W, pady=6)
+        ksf_edit_box.grid(row=fila_ksf, column=1, columnspan=2, sticky=tk.W, pady=6)
 
         ttk.Checkbutton(ksf_edit_box, text="K", variable=var_k_edit).pack(anchor=tk.W)
 
@@ -1299,7 +1487,15 @@ class AppRegistro:
         cb_f_edit.bind("<<ComboboxSelected>>", lambda _e: var_f_edit.set(True))
 
         def guardar_cambios():
-            for clave in ("Edad", "Fecha", "Lugar", "Contacto", "Dato"):
+            edad_anterior = reg.get("Edad", "")
+            contacto_anterior = reg.get("Contacto", "")
+
+            edad_limpia, fecha_limpia = self._normalizar_y_validar_edad_fecha(
+                vars_edit["Edad"].get(), vars_edit["Fecha"].get()
+            )
+            reg["Edad"] = edad_limpia
+            reg["Fecha"] = fecha_limpia
+            for clave in ("Lugar", "Contacto", "Dato"):
                 reg[clave] = vars_edit[clave].get().strip()
             reg["Valoracion"] = var_val_edit.get().strip()
             reg["Repetirias"] = var_rep_edit.get().strip()
@@ -1311,19 +1507,86 @@ class AppRegistro:
                 var_f_sub_edit.get(),
             )
 
+            # Sincronizar Edad o Contacto en otras entradas del mismo ID_Persona si cambiaron
+            pid_actual = (reg.get("ID_Persona") or "").strip().upper()
+            cambio_edad = reg["Edad"] != edad_anterior
+            cambio_contacto = reg["Contacto"] != contacto_anterior
+            sincronizadas = 0
+
+            if pid_actual and (cambio_edad or cambio_contacto):
+                otras = [
+                    r for idx_r, r in enumerate(self.registros)
+                    if idx_r != indice and (r.get("ID_Persona") or "").strip().upper() == pid_actual
+                ]
+                if otras:
+                    if messagebox.askyesno(
+                        "Sincronizar ficha",
+                        f"{pid_actual} tiene {len(otras)} entrada(s) más.\n"
+                        f"¿Quieres actualizar también Edad y Contacto en ellas?",
+                        parent=win_edit,
+                    ):
+                        for r_otra in otras:
+                            if cambio_edad:
+                                r_otra["Edad"] = reg["Edad"]
+                            if cambio_contacto:
+                                r_otra["Contacto"] = reg["Contacto"]
+                            sincronizadas += 1
+
             self._sobrescribir_csv()
             self._refrescar_lista()
-            self._mostrar_toast("Cambios guardados")
+            msg = "Cambios guardados"
+            if sincronizadas:
+                msg += f" (sincronizados en {sincronizadas} entrada(s) de {pid_actual})"
+            self._mostrar_toast(msg)
             win_edit.destroy()
             if win_detalle is not None and win_detalle.winfo_exists():
                 self._abrir_detalle(indice, win_detalle)
 
         btns = tk.Frame(frame, bg=BG_CARD)
-        btns.grid(row=fila_ksf + 1, column=0, columnspan=2, sticky=tk.EW, pady=(14, 0))
+        btns.grid(row=fila_ksf + 1, column=0, columnspan=3, sticky=tk.EW, pady=(14, 0))
         ttk.Button(btns, text="Guardar cambios", style="Accent.TButton", command=guardar_cambios).pack(side=tk.LEFT)
         ttk.Button(btns, text="Cancelar", style="Soft.TButton", command=win_edit.destroy).pack(side=tk.RIGHT)
 
         frame.columnconfigure(1, weight=1)
+
+    def _quitar_foto_de_ficha(self, indice: int, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
+        reg = self.registros[indice]
+        pid_objetivo = (reg.get("ID_Persona") or "").strip().upper()
+        entradas_mismo_id = [
+            r for r in self.registros if pid_objetivo and (r.get("ID_Persona") or "").strip().upper() == pid_objetivo
+        ]
+
+        quitar_en_todas = False
+        if len(entradas_mismo_id) > 1:
+            respuesta = messagebox.askyesnocancel(
+                "Quitar fotografía",
+                f"¿Quieres quitar '{Path(ruta_rel).name}' de TODAS las entradas de {pid_objetivo}?\n\n"
+                "• Sí: la quita de todas las entradas de esta persona.\n"
+                "• No: la quita solo de esta entrada concreta.",
+                parent=win_detalle,
+            )
+            if respuesta is None:
+                return
+            quitar_en_todas = bool(respuesta)
+        else:
+            if not messagebox.askyesno(
+                "Quitar fotografía",
+                f"¿Desvincular '{Path(ruta_rel).name}' de este registro?",
+                parent=win_detalle,
+            ):
+                return
+
+        objetivos = entradas_mismo_id if quitar_en_todas else [reg]
+        for entrada in objetivos:
+            restantes = [p for p in (entrada.get("Fotos") or "").split("|") if p and p != ruta_rel]
+            entrada["Fotos"] = "|".join(restantes)
+
+        self._sobrescribir_csv()
+        self._refrescar_lista()
+        self._mostrar_toast(
+            f"Foto desvinculada ({len(objetivos)} entrada(s))"
+        )
+        self._abrir_detalle(indice, win_detalle)
 
     def _abrir_detalle(self, indice: int, ventana_previa: tk.Toplevel | None = None) -> None:
         if ventana_previa is not None and ventana_previa.winfo_exists():
@@ -1332,8 +1595,9 @@ class AppRegistro:
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
-        win.geometry("820x680")
+        win.geometry("820x700")
         win.configure(bg=BG_APP)
+        win.bind("<Escape>", lambda _e: win.destroy())
 
         entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
         if len(entradas_mismo_id) > 1:
@@ -1441,7 +1705,7 @@ class AppRegistro:
             grid_fotos.pack(fill=tk.BOTH, expand=True)
             cols = 3
             for i, ruta_rel in enumerate(fotos_lista):
-                mini = self._crear_miniatura(ruta_rel, (185, 185))
+                mini = self._crear_miniatura(ruta_rel, (175, 175))
                 celda = tk.Frame(
                     grid_fotos,
                     bg=BG_APP,
@@ -1449,7 +1713,6 @@ class AppRegistro:
                     highlightthickness=1,
                     padx=6,
                     pady=6,
-                    cursor="hand2",
                 )
                 celda.grid(row=i // cols, column=i % cols, padx=6, pady=6)
                 lbl = tk.Label(
@@ -1463,11 +1726,20 @@ class AppRegistro:
                 lbl_cap = tk.Label(celda, text=Path(ruta_rel).name, bg=BG_APP, fg=TEXT_MUTED, font=("Segoe UI", 8))
                 lbl_cap.pack(pady=(3, 0))
 
-                for w_foto in (celda, lbl, lbl_cap):
+                for w_foto in (lbl, lbl_cap):
                     w_foto.bind(
                         "<Button-1>",
                         lambda _e, lista=fotos_lista, idx_f=i, parent=win: self._abrir_visor_foto(lista, idx_f, parent),
                     )
+
+                ttk.Button(
+                    celda,
+                    text="Quitar foto",
+                    style="Soft.TButton",
+                    command=lambda r_foto=ruta_rel, idx_reg=indice, parent=win: self._quitar_foto_de_ficha(
+                        idx_reg, r_foto, parent
+                    ),
+                ).pack(pady=(4, 0))
 
         acciones = tk.Frame(win, bg=BG_APP, padx=14, pady=10)
         acciones.pack(fill=tk.X)
@@ -1508,11 +1780,16 @@ class AppRegistro:
                 self._abrir_detalle(indice, win)
 
         def borrar_registro():
-            if messagebox.askyesno("Confirmar", "¿Eliminar este registro de datos.csv?", parent=win):
+            if messagebox.askyesno(
+                "Confirmar",
+                "¿Eliminar este registro de datos.csv?\n(Se creará antes una copia de seguridad automática)",
+                parent=win,
+            ):
+                self._hacer_copia_seguridad(silenciosa=True)
                 self.registros.pop(indice)
                 self._sobrescribir_csv()
                 self._refrescar_lista()
-                self._mostrar_toast("Registro eliminado")
+                self._mostrar_toast("Registro eliminado (respaldo guardado)")
                 win.destroy()
 
         ttk.Button(
