@@ -107,7 +107,7 @@ class AppRegistro:
         match_btns = ttk.Frame(self.match_frame)
         match_btns.pack(fill=tk.X, pady=(6, 0))
         ttk.Button(
-            match_btns, text="Rellenar datos (Nombre, Edad, Contacto, Foto)",
+            match_btns, text="Rellenar (Nombre, Edad, Contacto, Notas, Foto)",
             command=self._aplicar_coincidencia
         ).pack(side=tk.LEFT)
 
@@ -194,7 +194,7 @@ class AppRegistro:
 
         left_frame.columnconfigure(1, weight=1)
 
-        # Panel derecho: buscador, filtros, fechas, orden y lista de personas
+        # Panel derecho: buscador, filtros, fechas, orden, contador y lista de personas
         right_frame = ttk.Labelframe(main_pane, text=" Personas registradas (clic para ver todas las fotos) ", padding=10)
         main_pane.add(right_frame, weight=3)
 
@@ -228,7 +228,7 @@ class AppRegistro:
 
         # Segunda fila de filtros: rango de fechas y orden cronológico
         fechas_frame = ttk.Frame(right_frame)
-        fechas_frame.pack(fill=tk.X, pady=(0, 8))
+        fechas_frame.pack(fill=tk.X, pady=(0, 6))
 
         ttk.Label(fechas_frame, text="Desde:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_desde = tk.StringVar()
@@ -256,6 +256,18 @@ class AppRegistro:
         combo_orden.pack(side=tk.LEFT)
         combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
+        # Barra de estado / contador de registros filtrados + limpiar todo
+        estado_frame = ttk.Frame(right_frame)
+        estado_frame.pack(fill=tk.X, pady=(0, 6))
+        self.lbl_contador = ttk.Label(
+            estado_frame, text="Mostrando 0 de 0 registros", font=("Segoe UI", 9, "bold"), foreground="#333333"
+        )
+        self.lbl_contador.pack(side=tk.LEFT)
+
+        ttk.Button(
+            estado_frame, text="Limpiar todos los filtros", command=self._limpiar_todos_filtros
+        ).pack(side=tk.LEFT, padx=(12, 0))
+
         # Contenedor scrollable para tarjetas de personas
         canvas_container = ttk.Frame(right_frame)
         canvas_container.pack(fill=tk.BOTH, expand=True)
@@ -274,6 +286,13 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+    def _limpiar_todos_filtros(self) -> None:
+        self.var_buscar.set("")
+        self.var_filtro_ksf.set("Todos")
+        self.var_fecha_desde.set("")
+        self.var_fecha_hasta.set("")
+        self._refrescar_lista()
 
     def _hacer_copia_seguridad(self) -> None:
         self._asegurar_csv()
@@ -363,6 +382,8 @@ class AppRegistro:
             self.vars["Edad"].set(reg["Edad"])
         if reg.get("Contacto"):
             self.vars["Contacto"].set(reg["Contacto"])
+        if reg.get("Dato"):
+            self.vars["Dato"].set(reg["Dato"])
 
         fotos_previas = [p for p in (reg.get("Fotos") or "").split("|") if p]
         if fotos_previas:
@@ -563,6 +584,14 @@ class AppRegistro:
             return None
         return None
 
+    def _tiene_filtros_activos(self) -> bool:
+        return bool(
+            self.var_buscar.get().strip()
+            or self.var_filtro_ksf.get() != "Todos"
+            or self.var_fecha_desde.get().strip()
+            or self.var_fecha_hasta.get().strip()
+        )
+
     def _pasa_filtros(self, reg: dict[str, str]) -> bool:
         texto = self.var_buscar.get().strip().lower()
         if texto:
@@ -603,9 +632,21 @@ class AppRegistro:
             widget.destroy()
         self._refs_imagenes.clear()
 
+        total_registros = len(self.registros)
         pares_filtrados: list[tuple[int, dict[str, str]]] = [
             (idx, reg) for idx, reg in enumerate(self.registros) if self._pasa_filtros(reg)
         ]
+
+        if self._tiene_filtros_activos():
+            self.lbl_contador.config(
+                text=f"Mostrando {len(pares_filtrados)} de {total_registros} registros (filtros activos)",
+                foreground="#005a9e",
+            )
+        else:
+            self.lbl_contador.config(
+                text=f"Mostrando {len(pares_filtrados)} de {total_registros} registros",
+                foreground="#333333",
+            )
 
         descendente = self.var_orden_fecha.get().startswith("Más nuevo")
 
@@ -672,6 +713,23 @@ class AppRegistro:
                 w.bind("<Button-1>", lambda _e, idx=indice_real: self._abrir_detalle(idx))
                 for child in w.winfo_children():
                     child.bind("<Button-1>", lambda _e, idx=indice_real: self._abrir_detalle(idx))
+
+    def _entradas_de_persona(self, id_persona: str) -> list[tuple[int, dict[str, str]]]:
+        objetivo = (id_persona or "").strip().upper()
+        if not objetivo:
+            return []
+        coincidencias = [
+            (i, r) for i, r in enumerate(self.registros)
+            if (r.get("ID_Persona") or "").strip().upper() == objetivo
+        ]
+        coincidencias.sort(
+            key=lambda par: (
+                0 if parsear_fecha(par[1].get("Fecha", "")) else 1,
+                parsear_fecha(par[1].get("Fecha", "")) or date.max,
+                par[0],
+            )
+        )
+        return coincidencias
 
     def _abrir_edicion(self, indice: int, win_detalle: tk.Toplevel) -> None:
         reg = self.registros[indice]
@@ -744,11 +802,58 @@ class AppRegistro:
 
         frame.columnconfigure(1, weight=1)
 
-    def _abrir_detalle(self, indice: int) -> None:
+    def _abrir_detalle(self, indice: int, ventana_previa: tk.Toplevel | None = None) -> None:
+        if ventana_previa is not None and ventana_previa.winfo_exists():
+            ventana_previa.destroy()
+
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
-        win.geometry("760x560")
+        win.geometry("780x620")
+
+        # Historial rápido de entradas con el mismo ID_Persona
+        entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
+        if len(entradas_mismo_id) > 1:
+            hist_frame = ttk.Labelframe(
+                win,
+                text=f" Historial de {reg.get('ID_Persona', '')} ({len(entradas_mismo_id)} entradas) ",
+                padding=8,
+            )
+            hist_frame.pack(fill=tk.X, padx=14, pady=(10, 0))
+
+            for idx_entry, r_entry in entradas_mismo_id:
+                fila_h = ttk.Frame(hist_frame)
+                fila_h.pack(fill=tk.X, pady=2)
+
+                es_actual = idx_entry == indice
+                marcar = "▶ " if es_actual else "• "
+                fec_h = r_entry.get("Fecha") or "Sin fecha"
+                lug_h = r_entry.get("Lugar") or ""
+                ksf_h = f"[{r_entry['KSF']}]" if r_entry.get("KSF") else ""
+                dato_h = r_entry.get("Dato") or ""
+
+                resumen = f"{marcar}{fec_h}"
+                if lug_h:
+                    resumen += f" · {lug_h}"
+                if ksf_h:
+                    resumen += f" · {ksf_h}"
+                if dato_h:
+                    resumen += f" — {dato_h[:65]}{'...' if len(dato_h) > 65 else ''}"
+
+                ttk.Label(
+                    fila_h,
+                    text=resumen,
+                    font=("Segoe UI", 9, "bold" if es_actual else "normal"),
+                    foreground="#005a9e" if es_actual else "#222222",
+                ).pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W)
+
+                if not es_actual:
+                    ttk.Button(
+                        fila_h,
+                        text="Abrir",
+                        width=7,
+                        command=lambda target_idx=idx_entry, parent_win=win: self._abrir_detalle(target_idx, parent_win),
+                    ).pack(side=tk.RIGHT, padx=(6, 0))
 
         top = ttk.Frame(win, padding=14)
         top.pack(fill=tk.X)
@@ -807,8 +912,7 @@ class AppRegistro:
                 reg["Fotos"] = "|".join(actuales + copiadas)
                 self._sobrescribir_csv()
                 self._refrescar_lista()
-                win.destroy()
-                self._abrir_detalle(indice)
+                self._abrir_detalle(indice, win)
 
         def borrar_registro():
             if messagebox.askyesno("Confirmar", "¿Eliminar este registro de datos.csv?", parent=win):
