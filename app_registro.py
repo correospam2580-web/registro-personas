@@ -204,7 +204,7 @@ class AppRegistro:
         ttk.Label(filtros_frame, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
         self.var_buscar.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(filtros_frame, textvariable=self.var_buscar, width=22).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Entry(filtros_frame, textvariable=self.var_buscar, width=20).pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(filtros_frame, text="KSF:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_ksf = tk.StringVar(value="Todos")
@@ -215,8 +215,12 @@ class AppRegistro:
             state="readonly",
             width=12,
         )
-        combo_ksf.pack(side=tk.LEFT, padx=(0, 10))
+        combo_ksf.pack(side=tk.LEFT, padx=(0, 8))
         combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+
+        ttk.Button(
+            filtros_frame, text="Copia de seguridad", command=self._hacer_copia_seguridad
+        ).pack(side=tk.RIGHT, padx=(6, 0))
 
         ttk.Button(
             filtros_frame, text="Recargar CSV", command=self._cargar_registros
@@ -271,6 +275,31 @@ class AppRegistro:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
+    def _hacer_copia_seguridad(self) -> None:
+        self._asegurar_csv()
+        FOTOS_DIR.mkdir(exist_ok=True)
+
+        fecha_hoy = datetime.now().strftime("%Y-%m-%d")
+        base_nombre = f"backup_{fecha_hoy}"
+        destino_dir = BASE_DIR / base_nombre
+        contador = 2
+        while destino_dir.exists():
+            destino_dir = BASE_DIR / f"{base_nombre}_{contador:02d}"
+            contador += 1
+
+        try:
+            destino_dir.mkdir(parents=True, exist_ok=False)
+            shutil.copy2(CSV_FILE, destino_dir / "datos.csv")
+            shutil.copytree(FOTOS_DIR, destino_dir / "fotos")
+        except Exception as exc:
+            messagebox.showerror("Error en copia de seguridad", f"No se pudo crear la copia:\n{exc}")
+            return
+
+        messagebox.showinfo(
+            "Copia de seguridad creada",
+            f"Copia guardada en:\n{destino_dir}\n\nIncluye datos.csv y la carpeta fotos/.",
+        )
+
     def _actualizar_etiqueta_id(self) -> None:
         if self.coincidencia_actual and not self.forzar_nuevo_id:
             self.lbl_id_persona.config(text=self.coincidencia_actual["ID_Persona"])
@@ -289,7 +318,6 @@ class AppRegistro:
         if not n_limpio and not c_limpio:
             return None
 
-        # Buscamos de atrás hacia adelante para tomar la entrada más reciente de esa persona
         for reg in reversed(self.registros):
             r_nom = (reg.get("Nombre") or "").strip().lower()
             r_con = (reg.get("Contacto") or "").strip().lower()
@@ -474,7 +502,6 @@ class AppRegistro:
         self.registros.clear()
         hubo_migracion_id = False
 
-        # Mapa rápido por (nombre, contacto) para asignar ID coherente si había filas antiguas sin ID
         mapa_antiguos: dict[tuple[str, str], str] = {}
         max_num = 0
 
@@ -646,6 +673,77 @@ class AppRegistro:
                 for child in w.winfo_children():
                     child.bind("<Button-1>", lambda _e, idx=indice_real: self._abrir_detalle(idx))
 
+    def _abrir_edicion(self, indice: int, win_detalle: tk.Toplevel) -> None:
+        reg = self.registros[indice]
+        win_edit = tk.Toplevel(win_detalle)
+        win_edit.title(f"Editar registro: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
+        win_edit.geometry("460x360")
+        win_edit.transient(win_detalle)
+        win_edit.grab_set()
+
+        frame = ttk.Frame(win_edit, padding=14)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            frame,
+            text=f"{reg.get('ID_Persona', '')} — {reg.get('Nombre', '')}",
+            font=("Segoe UI", 10, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 10))
+
+        campos_editables = [
+            ("Edad", "Edad"),
+            ("Fecha", "Fecha"),
+            ("Lugar", "Lugar"),
+            ("Contacto", "Contacto"),
+            ("Dato", "Dato / notas"),
+        ]
+        vars_edit: dict[str, tk.StringVar] = {}
+
+        for idx, (clave, etiqueta) in enumerate(campos_editables, start=1):
+            ttk.Label(frame, text=f"{etiqueta}:").grid(
+                row=idx, column=0, sticky=tk.W, padx=(0, 8), pady=4
+            )
+            var = tk.StringVar(value=reg.get(clave, ""))
+            vars_edit[clave] = var
+            ttk.Entry(frame, textvariable=var, width=38).grid(
+                row=idx, column=1, sticky=tk.EW, pady=4
+            )
+
+        fila_ksf = len(campos_editables) + 1
+        ksf_actual = (reg.get("KSF") or "").upper()
+        var_k_edit = tk.BooleanVar(value="K" in ksf_actual)
+        var_s_edit = tk.BooleanVar(value="S" in ksf_actual)
+        var_f_edit = tk.BooleanVar(value="F" in ksf_actual)
+
+        ttk.Label(frame, text="KSF:").grid(row=fila_ksf, column=0, sticky=tk.W, padx=(0, 8), pady=6)
+        ksf_box = ttk.Frame(frame)
+        ksf_box.grid(row=fila_ksf, column=1, sticky=tk.W, pady=6)
+        ttk.Checkbutton(ksf_box, text="K", variable=var_k_edit).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Checkbutton(ksf_box, text="S", variable=var_s_edit).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Checkbutton(ksf_box, text="F", variable=var_f_edit).pack(side=tk.LEFT)
+
+        def guardar_cambios():
+            ksf_nuevo = "".join(
+                letra for letra, flag in (("K", var_k_edit.get()), ("S", var_s_edit.get()), ("F", var_f_edit.get()))
+                if flag
+            )
+            for clave in ("Edad", "Fecha", "Lugar", "Contacto", "Dato"):
+                reg[clave] = vars_edit[clave].get().strip()
+            reg["KSF"] = ksf_nuevo
+
+            self._sobrescribir_csv()
+            self._refrescar_lista()
+            win_edit.destroy()
+            win_detalle.destroy()
+            self._abrir_detalle(indice)
+
+        btns = ttk.Frame(frame)
+        btns.grid(row=fila_ksf + 1, column=0, columnspan=2, sticky=tk.EW, pady=(14, 0))
+        ttk.Button(btns, text="Guardar cambios", command=guardar_cambios).pack(side=tk.LEFT)
+        ttk.Button(btns, text="Cancelar", command=win_edit.destroy).pack(side=tk.RIGHT)
+
+        frame.columnconfigure(1, weight=1)
+
     def _abrir_detalle(self, indice: int) -> None:
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
@@ -719,6 +817,7 @@ class AppRegistro:
                 self._refrescar_lista()
                 win.destroy()
 
+        ttk.Button(acciones, text="Editar registro", command=lambda: self._abrir_edicion(indice, win)).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(acciones, text="Añadir más fotos", command=anadir_mas_fotos).pack(side=tk.LEFT)
         ttk.Button(acciones, text="Eliminar registro", command=borrar_registro).pack(side=tk.RIGHT)
 
