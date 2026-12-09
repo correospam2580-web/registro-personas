@@ -466,7 +466,6 @@ class AppRegistro:
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
         for idx, (clave, etiqueta) in enumerate(campos_texto):
-            # idx 0 -> fila 1 (Nombre); fila 2 -> sugerencias; idx >= 1 -> fila idx + 2
             fila = 1 if idx == 0 else (idx + 2)
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
@@ -485,7 +484,6 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        # Fecha está en el índice 3 de campos_texto -> fila 3 + 2 = 5
         fila_fecha = 5
         ttk.Button(
             left_outer,
@@ -967,7 +965,7 @@ class AppRegistro:
 
                 partes = [f"{r_nom} ({pid})"]
                 if r_ubi:
-                    partes.append(f"de {r_ubi}")
+                    partes.append(r_ubi)
                 if r_edad:
                     partes.append(f"{r_edad}a")
                 if r_con:
@@ -1518,7 +1516,7 @@ class AppRegistro:
 
             titulo = reg.get("Nombre", "")
             if reg.get("Ubicacion"):
-                titulo += f"  ·  De: {reg['Ubicacion']}"
+                titulo += f"  ·  {reg['Ubicacion']}"
             if reg.get("Edad"):
                 titulo += f"  ·  {reg['Edad']} años"
             if reg.get("Fecha"):
@@ -2002,7 +2000,7 @@ class AppRegistro:
         campos_ficha = [
             ("ID_Persona", "ID_Persona"),
             ("Nombre", "Nombre"),
-            ("Ubicacion", "Ubicación (de dónde es)"),
+            ("Ubicacion", "Ubicación"),
             ("Edad", "Edad"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
