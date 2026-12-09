@@ -54,6 +54,10 @@ WARN_BG = "#FEF7E0"
 WARN_FG = "#8A5A00"
 
 
+def normalizar_texto(texto: str) -> str:
+    return re.sub(r"\s+", " ", (texto or "").strip().lower())
+
+
 def parsear_fecha(valor: str) -> date | None:
     texto = (valor or "").strip()
     if not texto:
@@ -241,14 +245,20 @@ class AppRegistro:
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._refs_preview_form: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self.coincidencia_actual: dict[str, str] | None = None
+        self.candidatos_sugeridos: list[dict[str, str]] = []
+        self.id_fijado: str | None = None
         self.forzar_nuevo_id: bool = False
+        self._aplicando_sugerencia: bool = False
         self._toast_after_id: str | None = None
         self._ultimo_hash_backup: str = ""
+        self.entry_nombre: ttk.Entry | None = None
 
         self._configurar_estilos()
         self._construir_interfaz()
         self._cargar_registros()
         self.root.protocol("WM_DELETE_WINDOW", self._al_cerrar)
+        self.root.bind_all("<Control-s>", lambda _e: self._guardar_registro())
+        self.root.bind_all("<Control-S>", lambda _e: self._guardar_registro())
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -261,7 +271,6 @@ class AppRegistro:
         style.configure("TLabel", background=BG_APP, foreground=TEXT_MAIN)
         style.configure("TEntry", fieldbackground="#FFFFFF", foreground=TEXT_MAIN, bordercolor=BORDER_SUBTLE, padding=5)
 
-        # Combobox nítido en estado readonly
         style.configure(
             "TCombobox",
             fieldbackground="#FFFFFF",
@@ -398,29 +407,46 @@ class AppRegistro:
             top_form, text="ID nuevo", style="Soft.TButton", command=self._pedir_id_nuevo
         ).pack(side=tk.RIGHT)
 
-        self.match_frame = tk.Frame(
-            left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=10, pady=8
+        # Panel de sugerencias en tiempo real al escribir
+        self.sugerencias_frame = tk.Frame(
+            left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=6
         )
-        self.match_frame.grid(row=1, column=0, columnspan=4, sticky=tk.EW, pady=(0, 8))
-        self.match_frame.grid_remove()
+        self.sugerencias_frame.grid(row=1, column=0, columnspan=4, sticky=tk.EW, pady=(0, 8))
+        self.sugerencias_frame.grid_remove()
 
-        self.lbl_match_info = tk.Label(
-            self.match_frame,
-            text="",
+        sug_header = tk.Frame(self.sugerencias_frame, bg=ACCENT_SOFT)
+        sug_header.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(
+            sug_header,
+            text="Personas guardadas que coinciden (clic o Enter para rellenar):",
             bg=ACCENT_SOFT,
-            fg=TEXT_MAIN,
-            wraplength=280,
-            justify=tk.LEFT,
-            font=("Segoe UI", 9),
-        )
-        self.lbl_match_info.pack(anchor=tk.W)
+            fg=ACCENT,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side=tk.LEFT)
 
-        ttk.Button(
-            self.match_frame,
-            text="Rellenar datos (Nombre, Edad, Contacto, Notas, Foto)",
-            style="Accent.TButton",
-            command=self._aplicar_coincidencia,
-        ).pack(anchor=tk.W, pady=(6, 0))
+        btn_cerrar_sug = tk.Label(
+            sug_header, text="Ocultar", bg=ACCENT_SOFT, fg=TEXT_MUTED, cursor="hand2", font=("Segoe UI", 8, "underline")
+        )
+        btn_cerrar_sug.pack(side=tk.RIGHT)
+        btn_cerrar_sug.bind("<Button-1>", lambda _e: self.sugerencias_frame.grid_remove())
+
+        self.listbox_sugerencias = tk.Listbox(
+            self.sugerencias_frame,
+            height=4,
+            bg="#FFFFFF",
+            fg=TEXT_MAIN,
+            selectbackground=ACCENT,
+            selectforeground="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground="#B6D6F6",
+            relief=tk.FLAT,
+            font=("Segoe UI", 9),
+            activestyle="none",
+        )
+        self.listbox_sugerencias.pack(fill=tk.X)
+        self.listbox_sugerencias.bind("<Double-Button-1>", lambda _e: self._seleccionar_sugerencia_activa())
+        self.listbox_sugerencias.bind("<Return>", lambda _e: self._seleccionar_sugerencia_activa())
+        self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
         self.vars: dict[str, tk.StringVar] = {}
         campos_texto = [
@@ -447,6 +473,10 @@ class AppRegistro:
             self.vars[clave] = var
             entry = ttk.Entry(left_outer, textvariable=var, width=26)
             entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
+            if clave == "Nombre":
+                self.entry_nombre = entry
+                entry.bind("<Down>", self._enfocar_sugerencias)
+                entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
         fila_fecha = offset_filas + 2
         ttk.Button(
@@ -566,7 +596,7 @@ class AppRegistro:
 
         ttk.Button(
             left_outer,
-            text="Guardar registro",
+            text="Guardar registro (Ctrl+S)",
             style="Accent.TButton",
             command=self._guardar_registro,
         ).grid(row=fila_fotos + 2, column=0, columnspan=4, sticky=tk.EW, pady=(4, 0))
@@ -708,24 +738,60 @@ class AppRegistro:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
-    def _limpiar_formulario(self) -> None:
-        for k, var in self.vars.items():
-            if k == "Fecha":
-                var.set(datetime.now().strftime("%Y-%m-%d"))
-            else:
-                var.set("")
-        self.var_valoracion.set("")
-        self.var_repetirias.set("")
-        self.var_k.set(False)
-        self.var_s.set(False)
-        self.var_s_sub.set("S")
-        self.var_f.set(False)
-        self.var_f_sub.set("F")
+    def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
+        self._aplicando_sugerencia = True
+        try:
+            for k, var in self.vars.items():
+                if k == "Fecha":
+                    var.set(datetime.now().strftime("%Y-%m-%d"))
+                else:
+                    var.set("")
+            self.var_valoracion.set("")
+            self.var_repetirias.set("")
+            self.var_k.set(False)
+            self.var_s.set(False)
+            self.var_s_sub.set("S")
+            self.var_f.set(False)
+            self.var_f_sub.set("F")
+        finally:
+            self._aplicando_sugerencia = False
+
+        self.id_fijado = None
         self.forzar_nuevo_id = False
         self.coincidencia_actual = None
-        self.match_frame.grid_remove()
+        self.candidatos_sugeridos = []
+        self.sugerencias_frame.grid_remove()
         self._limpiar_fotos_pendientes()
         self._actualizar_etiqueta_id()
+        if enfocar_nombre and self.entry_nombre is not None:
+            self.root.after(10, self.entry_nombre.focus_set)
+
+    def _preparar_nueva_entrada_desde_ficha(self, reg: dict[str, str], win_detalle: tk.Toplevel | None = None) -> None:
+        pid = (reg.get("ID_Persona") or "").strip().upper()
+        self._limpiar_formulario(enfocar_nombre=False)
+        self._aplicando_sugerencia = True
+        try:
+            if pid:
+                self.id_fijado = pid
+                self.forzar_nuevo_id = False
+            if reg.get("Nombre"):
+                self.vars["Nombre"].set(reg["Nombre"])
+            if reg.get("Edad"):
+                self.vars["Edad"].set(reg["Edad"])
+            if reg.get("Contacto"):
+                self.vars["Contacto"].set(reg["Contacto"])
+            self.vars["Fecha"].set(datetime.now().strftime("%Y-%m-%d"))
+        finally:
+            self._aplicando_sugerencia = False
+
+        self.sugerencias_frame.grid_remove()
+        self._actualizar_etiqueta_id()
+
+        if win_detalle is not None and win_detalle.winfo_exists():
+            win_detalle.destroy()
+        self.root.lift()
+        self.vars["Dato"].set("")
+        self._mostrar_toast(f"Nueva entrada lista para {pid or reg.get('Nombre', '')}")
 
     def _limpiar_todos_filtros(self) -> None:
         self.var_buscar.set("")
@@ -790,70 +856,170 @@ class AppRegistro:
             self.root.destroy()
 
     def _actualizar_etiqueta_id(self) -> None:
-        if self.coincidencia_actual and not self.forzar_nuevo_id:
+        if self.id_fijado and not self.forzar_nuevo_id:
+            self.lbl_id_persona.config(text=self.id_fijado)
+        elif self.coincidencia_actual and not self.forzar_nuevo_id:
             self.lbl_id_persona.config(text=self.coincidencia_actual["ID_Persona"])
         else:
             self.lbl_id_persona.config(text=self._siguiente_id_persona())
 
     def _pedir_id_nuevo(self) -> None:
+        self.id_fijado = None
         self.forzar_nuevo_id = True
         self.coincidencia_actual = None
-        self.match_frame.grid_remove()
+        self.sugerencias_frame.grid_remove()
         self._actualizar_etiqueta_id()
 
-    def _buscar_coincidencia(self, nombre: str, contacto: str) -> dict[str, str] | None:
-        n_limpio = nombre.strip().lower()
-        c_limpio = contacto.strip().lower()
-        if not n_limpio and not c_limpio:
-            return None
+    def _buscar_sugerencias(self, nombre: str, contacto: str, limite: int = 6) -> list[dict[str, str]]:
+        n_q = normalizar_texto(nombre)
+        c_q = normalizar_texto(contacto)
+        if not n_q and not c_q:
+            return []
+
+        tokens_n = [t for t in n_q.split(" ") if t]
+        agrupado: dict[str, dict[str, object]] = {}
 
         for reg in reversed(self.registros):
-            r_nom = (reg.get("Nombre") or "").strip().lower()
-            r_con = (reg.get("Contacto") or "").strip().lower()
-            if (n_limpio and r_nom == n_limpio) or (c_limpio and r_con and r_con == c_limpio):
-                return reg
+            pid = (reg.get("ID_Persona") or "").strip().upper()
+            r_nom = normalizar_texto(reg.get("Nombre", ""))
+            r_con = normalizar_texto(reg.get("Contacto", ""))
+
+            coincide_n = bool(n_q) and (n_q in r_nom or all(tok in r_nom for tok in tokens_n))
+            coincide_c = bool(c_q) and (c_q in r_con)
+
+            if not (coincide_n or coincide_c):
+                continue
+
+            clave = pid or f"{r_nom}|{r_con}"
+            if clave not in agrupado:
+                # Score de relevancia: inicio o coincidencia exacta pesa más
+                score = 0
+                if n_q and r_nom == n_q:
+                    score += 100
+                elif n_q and r_nom.startswith(n_q):
+                    score += 60
+                elif coincide_n:
+                    score += 35
+                if c_q and r_con == c_q:
+                    score += 80
+                elif coincide_c:
+                    score += 40
+
+                agrupado[clave] = {
+                    "reg": reg,
+                    "count": 1,
+                    "score": score,
+                }
+            else:
+                agrupado[clave]["count"] = int(agrupado[clave]["count"]) + 1
+
+        ordenados = sorted(
+            agrupado.values(),
+            key=lambda item: (-int(item["score"]), (item["reg"].get("Nombre") or "").lower()),
+        )
+
+        resultado: list[dict[str, str]] = []
+        for item in ordenados[:limite]:
+            copia = dict(item["reg"])
+            copia["_total_entradas"] = str(item["count"])
+            resultado.append(copia)
+        return resultado
+
+    def _enfocar_sugerencias(self, _event=None):
+        if self.sugerencias_frame.winfo_ismapped() and self.listbox_sugerencias.size() > 0:
+            self.listbox_sugerencias.focus_set()
+            if not self.listbox_sugerencias.curselection():
+                self.listbox_sugerencias.selection_set(0)
+            return "break"
         return None
 
     def _comprobar_coincidencia(self) -> None:
+        if self._aplicando_sugerencia:
+            return
+
         if self.forzar_nuevo_id:
             self._actualizar_etiqueta_id()
             return
 
         nom = self.vars["Nombre"].get()
         con = self.vars["Contacto"].get()
-        encontrado = self._buscar_coincidencia(nom, con)
-        self.coincidencia_actual = encontrado
+        sugerencias = self._buscar_sugerencias(nom, con)
+        self.candidatos_sugeridos = sugerencias
 
-        if encontrado:
-            pid = encontrado.get("ID_Persona", "")
-            r_nom = encontrado.get("Nombre", "")
-            r_edad = encontrado.get("Edad", "")
-            r_fec = encontrado.get("Fecha", "")
-            detalle = f"Coincide con {pid}: {r_nom}"
-            if r_edad:
-                detalle += f" ({r_edad} años)"
-            if r_fec:
-                detalle += f" · última fecha: {r_fec}"
-            self.lbl_match_info.config(text=detalle)
-            self.match_frame.grid()
+        # Si el usuario modifica nombre o contacto después de fijar ID, permitimos actualizar si coincide exacto
+        if self.id_fijado:
+            reg_fijado = next(
+                (r for r in self.registros if (r.get("ID_Persona") or "").strip().upper() == self.id_fijado),
+                None,
+            )
+            if reg_fijado and normalizar_texto(reg_fijado.get("Nombre", "")) != normalizar_texto(nom):
+                self.id_fijado = None
+
+        self.listbox_sugerencias.delete(0, tk.END)
+        if sugerencias and not self.id_fijado:
+            for cand in sugerencias:
+                pid = cand.get("ID_Persona", "")
+                r_nom = cand.get("Nombre", "")
+                r_edad = cand.get("Edad", "")
+                r_con = cand.get("Contacto", "")
+                r_fec = cand.get("Fecha", "")
+                n_ent = cand.get("_total_entradas", "1")
+
+                partes = [f"{pid} · {r_nom}"]
+                if r_edad:
+                    partes.append(f"{r_edad}a")
+                if r_con:
+                    partes.append(r_con)
+                if int(n_ent) > 1:
+                    partes.append(f"{n_ent} reg.")
+                if r_fec:
+                    partes.append(r_fec)
+
+                self.listbox_sugerencias.insert(tk.END, "  |  ".join(partes))
+
+            self.listbox_sugerencias.selection_clear(0, tk.END)
+            self.listbox_sugerencias.selection_set(0)
+            self.sugerencias_frame.grid()
         else:
-            self.match_frame.grid_remove()
+            self.sugerencias_frame.grid_remove()
 
+        # Coincidencia exacta para mostrar el ID correspondiente en la etiqueta superior
+        exacta = None
+        for cand in sugerencias:
+            if (nom.strip() and normalizar_texto(cand.get("Nombre", "")) == normalizar_texto(nom)) or (
+                con.strip() and normalizar_texto(cand.get("Contacto", "")) == normalizar_texto(con)
+            ):
+                exacta = cand
+                break
+        self.coincidencia_actual = exacta
         self._actualizar_etiqueta_id()
 
-    def _aplicar_coincidencia(self) -> None:
-        reg = self.coincidencia_actual
+    def _seleccionar_sugerencia_activa(self) -> None:
+        sel = self.listbox_sugerencias.curselection()
+        idx = sel[0] if sel else 0
+        if 0 <= idx < len(self.candidatos_sugeridos):
+            self._aplicar_sugerencia(self.candidatos_sugeridos[idx])
+
+    def _aplicar_sugerencia(self, reg: dict[str, str]) -> None:
         if not reg:
             return
         self.forzar_nuevo_id = False
-        if reg.get("Nombre"):
-            self.vars["Nombre"].set(reg["Nombre"])
-        if reg.get("Edad"):
-            self.vars["Edad"].set(reg["Edad"])
-        if reg.get("Contacto"):
-            self.vars["Contacto"].set(reg["Contacto"])
-        if reg.get("Dato"):
-            self.vars["Dato"].set(reg["Dato"])
+        pid = (reg.get("ID_Persona") or "").strip().upper()
+        self.id_fijado = pid or None
+        self.coincidencia_actual = reg
+
+        self._aplicando_sugerencia = True
+        try:
+            if reg.get("Nombre"):
+                self.vars["Nombre"].set(reg["Nombre"])
+            if reg.get("Edad"):
+                self.vars["Edad"].set(reg["Edad"])
+            if reg.get("Contacto"):
+                self.vars["Contacto"].set(reg["Contacto"])
+            if reg.get("Dato"):
+                self.vars["Dato"].set(reg["Dato"])
+        finally:
+            self._aplicando_sugerencia = False
 
         fotos_previas = [p for p in (reg.get("Fotos") or "").split("|") if p]
         if fotos_previas:
@@ -862,7 +1028,9 @@ class AppRegistro:
                 self.fotos_pendientes.append(ultima)
                 self._actualizar_etiqueta_fotos()
 
+        self.sugerencias_frame.grid_remove()
         self._actualizar_etiqueta_id()
+        self._mostrar_toast(f"Rellenado desde {pid or reg.get('Nombre', '')}")
 
     def _on_mousewheel(self, event: tk.Event) -> None:
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
@@ -921,7 +1089,6 @@ class AppRegistro:
     def _pegar_foto_portapapeles(self) -> None:
         extensiones_img = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 
-        # 1) Intentar leer ruta de archivo de texto en el portapapeles
         try:
             texto_clip = (self.root.clipboard_get() or "").strip().strip('"').strip("'")
             if texto_clip:
@@ -935,7 +1102,6 @@ class AppRegistro:
         except tk.TclError:
             pass
 
-        # 2) Intentar leer imagen copiada al portapapeles con PIL
         if HAS_PIL:
             try:
                 grabbed = ImageGrab.grabclipboard()
@@ -951,7 +1117,7 @@ class AppRegistro:
                         self._mostrar_toast(f"{agregadas} foto(s) pegada(s) desde portapapeles")
                         return
                 elif isinstance(grabbed, Image.Image):
-                    fd, tmp_str = tempfile.mkstemp(suffix=".png", prefix="clip_")
+                    _fd, tmp_str = tempfile.mkstemp(suffix=".png", prefix="clip_")
                     Path(tmp_str).unlink(missing_ok=True)
                     tmp_path = Path(tmp_str)
                     grabbed.save(tmp_path, format="PNG")
@@ -1056,7 +1222,9 @@ class AppRegistro:
             messagebox.showwarning("Campo requerido", "Escribe al menos el nombre.")
             return
 
-        if self.coincidencia_actual and not self.forzar_nuevo_id:
+        if self.id_fijado and not self.forzar_nuevo_id:
+            id_persona = self.id_fijado
+        elif self.coincidencia_actual and not self.forzar_nuevo_id:
             id_persona = self.coincidencia_actual.get("ID_Persona") or self._siguiente_id_persona()
         else:
             id_persona = self._siguiente_id_persona()
@@ -1084,8 +1252,9 @@ class AppRegistro:
             writer = csv.DictWriter(f, fieldnames=COLUMNAS, delimiter=";")
             writer.writerow(fila)
 
-        self._limpiar_formulario()
+        self._limpiar_formulario(enfocar_nombre=True)
         self._cargar_registros()
+        self.canvas.yview_moveto(0.0)
         self._mostrar_toast(f"Guardado: {nombre} ({id_persona})")
 
     def _cargar_registros(self) -> None:
@@ -1703,6 +1872,18 @@ class AppRegistro:
 
         frame.columnconfigure(1, weight=1)
 
+    def _hacer_foto_principal(self, indice: int, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
+        reg = self.registros[indice]
+        fotos_lista = [p for p in (reg.get("Fotos") or "").split("|") if p]
+        if ruta_rel in fotos_lista and fotos_lista[0] != ruta_rel:
+            fotos_lista.remove(ruta_rel)
+            fotos_lista.insert(0, ruta_rel)
+            reg["Fotos"] = "|".join(fotos_lista)
+            self._sobrescribir_csv()
+            self._refrescar_lista()
+            self._mostrar_toast(f"Foto principal: {Path(ruta_rel).name}")
+            self._abrir_detalle(indice, win_detalle)
+
     def _quitar_foto_de_ficha(self, indice: int, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
         reg = self.registros[indice]
         pid_objetivo = (reg.get("ID_Persona") or "").strip().upper()
@@ -1861,8 +2042,8 @@ class AppRegistro:
                 celda = tk.Frame(
                     grid_fotos,
                     bg=BG_APP,
-                    highlightbackground=BORDER_SUBTLE,
-                    highlightthickness=1,
+                    highlightbackground=ACCENT if i == 0 else BORDER_SUBTLE,
+                    highlightthickness=2 if i == 0 else 1,
                     padx=6,
                     pady=6,
                 )
@@ -1875,7 +2056,14 @@ class AppRegistro:
                     cursor="hand2",
                 )
                 lbl.pack()
-                lbl_cap = tk.Label(celda, text=Path(ruta_rel).name, bg=BG_APP, fg=TEXT_MUTED, font=("Segoe UI", 8))
+                caption_txt = f"{Path(ruta_rel).name}  [Principal]" if i == 0 else Path(ruta_rel).name
+                lbl_cap = tk.Label(
+                    celda,
+                    text=caption_txt,
+                    bg=BG_APP,
+                    fg=ACCENT if i == 0 else TEXT_MUTED,
+                    font=("Segoe UI", 8, "bold" if i == 0 else "normal"),
+                )
                 lbl_cap.pack(pady=(3, 0))
 
                 for w_foto in (lbl, lbl_cap):
@@ -1884,14 +2072,26 @@ class AppRegistro:
                         lambda _e, lista=fotos_lista, idx_f=i, parent=win: self._abrir_visor_foto(lista, idx_f, parent),
                     )
 
+                foto_btns = tk.Frame(celda, bg=BG_APP)
+                foto_btns.pack(pady=(4, 0))
+                if i > 0:
+                    ttk.Button(
+                        foto_btns,
+                        text="Hacer principal",
+                        style="Soft.TButton",
+                        command=lambda r_foto=ruta_rel, idx_reg=indice, parent=win: self._hacer_foto_principal(
+                            idx_reg, r_foto, parent
+                        ),
+                    ).pack(side=tk.LEFT, padx=(0, 4))
+
                 ttk.Button(
-                    celda,
+                    foto_btns,
                     text="Quitar foto",
                     style="Soft.TButton",
                     command=lambda r_foto=ruta_rel, idx_reg=indice, parent=win: self._quitar_foto_de_ficha(
                         idx_reg, r_foto, parent
                     ),
-                ).pack(pady=(4, 0))
+                ).pack(side=tk.LEFT)
 
         acciones = tk.Frame(win, bg=BG_APP, padx=14, pady=10)
         acciones.pack(fill=tk.X)
@@ -1947,6 +2147,12 @@ class AppRegistro:
         ttk.Button(
             acciones, text="Editar registro", style="Accent.TButton",
             command=lambda: self._abrir_edicion(indice, win)
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            acciones,
+            text="+ Nueva visita/entrada",
+            style="Soft.TButton",
+            command=lambda r_actual=reg, parent=win: self._preparar_nueva_entrada_desde_ficha(r_actual, parent),
         ).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(acciones, text="+ Añadir más fotos", style="Soft.TButton", command=anadir_mas_fotos).pack(side=tk.LEFT)
         ttk.Button(acciones, text="Eliminar registro", style="Soft.TButton", command=borrar_registro).pack(side=tk.RIGHT)
