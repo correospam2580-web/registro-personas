@@ -1,5 +1,6 @@
 import calendar
 import csv
+import json
 import re
 import shutil
 import sys
@@ -23,6 +24,7 @@ else:
 
 FOTOS_DIR = BASE_DIR / "fotos"
 CSV_FILE = BASE_DIR / "datos.csv"
+AJUSTES_FILE = BASE_DIR / "ajustes.json"
 
 COLUMNAS = [
     "ID_Persona",
@@ -244,6 +246,7 @@ class AppRegistro:
 
         FOTOS_DIR.mkdir(exist_ok=True)
 
+        self.ajustes = self._cargar_ajustes()
         self.registros: list[dict[str, str]] = []
         self.fotos_pendientes: list[Path] = []
         self._archivos_temporales: list[Path] = []
@@ -264,6 +267,109 @@ class AppRegistro:
         self.root.protocol("WM_DELETE_WINDOW", self._al_cerrar)
         self.root.bind_all("<Control-s>", lambda _e: self._guardar_registro())
         self.root.bind_all("<Control-S>", lambda _e: self._guardar_registro())
+
+    def _cargar_ajustes(self) -> dict[str, str]:
+        por_defecto = {"estilo_sugerencia": "completa"}
+        if not AJUSTES_FILE.exists():
+            return por_defecto
+        try:
+            with open(AJUSTES_FILE, mode="r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                estilo = data.get("estilo_sugerencia")
+                if estilo in {"completa", "corta"}:
+                    por_defecto["estilo_sugerencia"] = estilo
+        except Exception:
+            pass
+        return por_defecto
+
+    def _guardar_ajustes(self) -> None:
+        try:
+            with open(AJUSTES_FILE, mode="w", encoding="utf-8") as f:
+                json.dump(self.ajustes, f, indent=2, ensure_ascii=False)
+        except Exception as exc:
+            self._mostrar_toast(f"No se pudieron guardar los ajustes: {exc}", es_aviso=True)
+
+    def _abrir_ajustes(self) -> None:
+        win_aj = tk.Toplevel(self.root)
+        win_aj.title("Ajustes")
+        win_aj.geometry("460x260")
+        win_aj.resizable(False, False)
+        win_aj.configure(bg=BG_CARD)
+        win_aj.transient(self.root)
+        win_aj.grab_set()
+        win_aj.bind("<Escape>", lambda _e: win_aj.destroy())
+
+        box = tk.Frame(win_aj, bg=BG_CARD, padx=16, pady=14)
+        box.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            box,
+            text="Lista de sugerencias al escribir nombre",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 11, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        estilo_var = tk.StringVar(value=self.ajustes.get("estilo_sugerencia", "completa"))
+
+        rb_completa = ttk.Radiobutton(
+            box,
+            text="Completa:  Dani Granada (PER-0012)  ·  26  ·  @dani_gr  ·  3 reg.",
+            variable=estilo_var,
+            value="completa",
+        )
+        rb_completa.pack(anchor=tk.W, pady=(0, 6))
+
+        rb_corta = ttk.Radiobutton(
+            box,
+            text="Corta:  Dani Granada · (PER-0012) · @dani_gr",
+            variable=estilo_var,
+            value="corta",
+        )
+        rb_corta.pack(anchor=tk.W, pady=(0, 14))
+
+        def aplicar_y_cerrar():
+            self.ajustes["estilo_sugerencia"] = estilo_var.get()
+            self._guardar_ajustes()
+            self._comprobar_coincidencia()
+            self._mostrar_toast("Ajustes guardados")
+            win_aj.destroy()
+
+        btns = tk.Frame(box, bg=BG_CARD)
+        btns.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(btns, text="Guardar", style="Accent.TButton", command=aplicar_y_cerrar).pack(side=tk.LEFT)
+        ttk.Button(btns, text="Cancelar", style="Soft.TButton", command=win_aj.destroy).pack(side=tk.RIGHT)
+
+    def _formatear_linea_sugerencia(self, cand: dict[str, str]) -> str:
+        pid = (cand.get("ID_Persona") or "").strip()
+        r_nom = (cand.get("Nombre") or "").strip()
+        r_ubi = (cand.get("Ubicacion") or "").strip()
+        r_edad = (cand.get("Edad") or "").strip()
+        r_con = (cand.get("Contacto") or "").strip()
+        n_ent = int(cand.get("_total_entradas") or "1")
+
+        nombre_ubic = f"{r_nom} {r_ubi}".strip() if r_ubi else r_nom
+        estilo = self.ajustes.get("estilo_sugerencia", "completa")
+
+        if estilo == "corta":
+            partes: list[str] = []
+            if nombre_ubic:
+                partes.append(nombre_ubic)
+            if pid:
+                partes.append(f"({pid})")
+            if r_con:
+                partes.append(r_con)
+            return " · ".join(partes)
+
+        partes = [f"{nombre_ubic} ({pid})".strip() if pid else nombre_ubic]
+        if r_edad:
+            partes.append(r_edad)
+        if r_con:
+            partes.append(r_con)
+        if n_ent > 1:
+            partes.append(f"{n_ent} reg.")
+        return "  ·  ".join(p for p in partes if p)
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -368,8 +474,12 @@ class AppRegistro:
         ).pack(side=tk.LEFT)
 
         ttk.Button(
+            header, text="Ajustes", style="Soft.TButton", command=self._abrir_ajustes
+        ).pack(side=tk.RIGHT, padx=(4, 12), pady=9)
+
+        ttk.Button(
             header, text="Copia de seguridad", style="Soft.TButton", command=lambda: self._hacer_copia_seguridad(silenciosa=False)
-        ).pack(side=tk.RIGHT, padx=(6, 12), pady=9)
+        ).pack(side=tk.RIGHT, padx=4, pady=9)
 
         ttk.Button(
             header, text="Recargar CSV", style="Soft.TButton", command=self._cargar_registros
@@ -955,27 +1065,7 @@ class AppRegistro:
         self.listbox_sugerencias.delete(0, tk.END)
         if sugerencias and not self.id_fijado:
             for cand in sugerencias:
-                pid = cand.get("ID_Persona", "")
-                r_nom = cand.get("Nombre", "")
-                r_ubi = cand.get("Ubicacion", "")
-                r_edad = cand.get("Edad", "")
-                r_con = cand.get("Contacto", "")
-                r_fec = cand.get("Fecha", "")
-                n_ent = cand.get("_total_entradas", "1")
-
-                partes = [f"{r_nom} ({pid})"]
-                if r_ubi:
-                    partes.append(r_ubi)
-                if r_edad:
-                    partes.append(f"{r_edad}a")
-                if r_con:
-                    partes.append(r_con)
-                if int(n_ent) > 1:
-                    partes.append(f"{n_ent} reg.")
-                if r_fec:
-                    partes.append(r_fec)
-
-                self.listbox_sugerencias.insert(tk.END, "  ·  ".join(partes))
+                self.listbox_sugerencias.insert(tk.END, self._formatear_linea_sugerencia(cand))
 
             self.listbox_sugerencias.selection_clear(0, tk.END)
             self.listbox_sugerencias.selection_set(0)
