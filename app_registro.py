@@ -407,18 +407,28 @@ class AppRegistro:
             top_form, text="ID nuevo", style="Soft.TButton", command=self._pedir_id_nuevo
         ).pack(side=tk.RIGHT)
 
-        # Panel de sugerencias en tiempo real al escribir
+        self.vars: dict[str, tk.StringVar] = {}
+        campos_texto = [
+            ("Nombre", "Nombre"),
+            ("Edad", "Edad"),
+            ("Fecha", "Fecha"),
+            ("Lugar", "Lugar (texto o enlace mapa)"),
+            ("Contacto", "Contacto (tel, @insta...)"),
+            ("Dato", "Dato / notas"),
+        ]
+
+        # Fila 1 reservada para sugerencias de nombre justo debajo del campo Nombre
         self.sugerencias_frame = tk.Frame(
             left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=6
         )
-        self.sugerencias_frame.grid(row=1, column=0, columnspan=4, sticky=tk.EW, pady=(0, 8))
+        self.sugerencias_frame.grid(row=2, column=1, columnspan=3, sticky=tk.EW, pady=(0, 6))
         self.sugerencias_frame.grid_remove()
 
         sug_header = tk.Frame(self.sugerencias_frame, bg=ACCENT_SOFT)
         sug_header.pack(fill=tk.X, pady=(0, 4))
         tk.Label(
             sug_header,
-            text="Personas guardadas que coinciden (clic o Enter para rellenar):",
+            text="Ya guardados con ese nombre (clic o Enter para rellenar):",
             bg=ACCENT_SOFT,
             fg=ACCENT,
             font=("Segoe UI", 8, "bold"),
@@ -444,23 +454,14 @@ class AppRegistro:
             activestyle="none",
         )
         self.listbox_sugerencias.pack(fill=tk.X)
+        self.listbox_sugerencias.bind("<ButtonRelease-1>", lambda _e: self._seleccionar_sugerencia_activa())
         self.listbox_sugerencias.bind("<Double-Button-1>", lambda _e: self._seleccionar_sugerencia_activa())
         self.listbox_sugerencias.bind("<Return>", lambda _e: self._seleccionar_sugerencia_activa())
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        self.vars: dict[str, tk.StringVar] = {}
-        campos_texto = [
-            ("Nombre", "Nombre"),
-            ("Edad", "Edad"),
-            ("Fecha", "Fecha"),
-            ("Lugar", "Lugar (texto o enlace mapa)"),
-            ("Contacto", "Contacto (tel, @insta...)"),
-            ("Dato", "Dato / notas"),
-        ]
-
-        offset_filas = 2
         for idx, (clave, etiqueta) in enumerate(campos_texto):
-            fila = offset_filas + idx
+            # Fila 1 = Nombre; Fila 2 = sugerencias debajo de Nombre; Filas 3..7 = resto de campos
+            fila = 1 if idx == 0 else (idx + 2)
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
             ).grid(row=fila, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8))
@@ -468,7 +469,7 @@ class AppRegistro:
             var = tk.StringVar()
             if clave == "Fecha":
                 var.set(datetime.now().strftime("%Y-%m-%d"))
-            if clave in ("Nombre", "Contacto"):
+            if clave == "Nombre":
                 var.trace_add("write", lambda *_: self._comprobar_coincidencia())
             self.vars[clave] = var
             entry = ttk.Entry(left_outer, textvariable=var, width=26)
@@ -478,7 +479,8 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        fila_fecha = offset_filas + 2
+        # Fecha está en el índice 2 de campos_texto -> fila 2 + 2 = 4
+        fila_fecha = 4
         ttk.Button(
             left_outer,
             text="Hoy",
@@ -494,7 +496,7 @@ class AppRegistro:
             command=lambda: SelectorCalendario(left_outer, self.vars["Fecha"]),
         ).grid(row=fila_fecha, column=3, padx=(4, 0), pady=(0, 6))
 
-        fila_extra_1 = offset_filas + len(campos_texto)
+        fila_extra_1 = len(campos_texto) + 2
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
             row=fila_extra_1, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8)
         )
@@ -870,10 +872,9 @@ class AppRegistro:
         self.sugerencias_frame.grid_remove()
         self._actualizar_etiqueta_id()
 
-    def _buscar_sugerencias(self, nombre: str, contacto: str, limite: int = 6) -> list[dict[str, str]]:
+    def _buscar_sugerencias_nombre(self, nombre: str, limite: int = 6) -> list[dict[str, str]]:
         n_q = normalizar_texto(nombre)
-        c_q = normalizar_texto(contacto)
-        if not n_q and not c_q:
+        if not n_q:
             return []
 
         tokens_n = [t for t in n_q.split(" ") if t]
@@ -882,28 +883,20 @@ class AppRegistro:
         for reg in reversed(self.registros):
             pid = (reg.get("ID_Persona") or "").strip().upper()
             r_nom = normalizar_texto(reg.get("Nombre", ""))
-            r_con = normalizar_texto(reg.get("Contacto", ""))
 
-            coincide_n = bool(n_q) and (n_q in r_nom or all(tok in r_nom for tok in tokens_n))
-            coincide_c = bool(c_q) and (c_q in r_con)
-
-            if not (coincide_n or coincide_c):
+            coincide_n = (n_q in r_nom) or all(tok in r_nom for tok in tokens_n)
+            if not coincide_n:
                 continue
 
-            clave = pid or f"{r_nom}|{r_con}"
+            clave = pid or r_nom
             if clave not in agrupado:
-                # Score de relevancia: inicio o coincidencia exacta pesa más
                 score = 0
-                if n_q and r_nom == n_q:
-                    score += 100
-                elif n_q and r_nom.startswith(n_q):
-                    score += 60
-                elif coincide_n:
-                    score += 35
-                if c_q and r_con == c_q:
-                    score += 80
-                elif coincide_c:
-                    score += 40
+                if r_nom == n_q:
+                    score = 100
+                elif r_nom.startswith(n_q):
+                    score = 60
+                else:
+                    score = 35
 
                 agrupado[clave] = {
                     "reg": reg,
@@ -942,11 +935,9 @@ class AppRegistro:
             return
 
         nom = self.vars["Nombre"].get()
-        con = self.vars["Contacto"].get()
-        sugerencias = self._buscar_sugerencias(nom, con)
+        sugerencias = self._buscar_sugerencias_nombre(nom)
         self.candidatos_sugeridos = sugerencias
 
-        # Si el usuario modifica nombre o contacto después de fijar ID, permitimos actualizar si coincide exacto
         if self.id_fijado:
             reg_fijado = next(
                 (r for r in self.registros if (r.get("ID_Persona") or "").strip().upper() == self.id_fijado),
@@ -965,7 +956,7 @@ class AppRegistro:
                 r_fec = cand.get("Fecha", "")
                 n_ent = cand.get("_total_entradas", "1")
 
-                partes = [f"{pid} · {r_nom}"]
+                partes = [f"{r_nom} ({pid})"]
                 if r_edad:
                     partes.append(f"{r_edad}a")
                 if r_con:
@@ -975,7 +966,7 @@ class AppRegistro:
                 if r_fec:
                     partes.append(r_fec)
 
-                self.listbox_sugerencias.insert(tk.END, "  |  ".join(partes))
+                self.listbox_sugerencias.insert(tk.END, "  ·  ".join(partes))
 
             self.listbox_sugerencias.selection_clear(0, tk.END)
             self.listbox_sugerencias.selection_set(0)
@@ -983,14 +974,10 @@ class AppRegistro:
         else:
             self.sugerencias_frame.grid_remove()
 
-        # Coincidencia exacta para mostrar el ID correspondiente en la etiqueta superior
-        exacta = None
-        for cand in sugerencias:
-            if (nom.strip() and normalizar_texto(cand.get("Nombre", "")) == normalizar_texto(nom)) or (
-                con.strip() and normalizar_texto(cand.get("Contacto", "")) == normalizar_texto(con)
-            ):
-                exacta = cand
-                break
+        exacta = next(
+            (cand for cand in sugerencias if nom.strip() and normalizar_texto(cand.get("Nombre", "")) == normalizar_texto(nom)),
+            None,
+        )
         self.coincidencia_actual = exacta
         self._actualizar_etiqueta_id()
 
