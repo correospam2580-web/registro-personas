@@ -62,7 +62,7 @@ def parsear_fecha(valor: str) -> date | None:
     texto = (valor or "").strip()
     if not texto:
         return None
-    formatos = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y")
+    formatos = ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y")
     for fmt in formatos:
         try:
             return datetime.strptime(texto, fmt).date()
@@ -71,10 +71,15 @@ def parsear_fecha(valor: str) -> date | None:
     return None
 
 
+def formatear_fecha_visible(d: date | None = None) -> str:
+    objetivo = d or date.today()
+    return objetivo.strftime("%d/%m/%Y")
+
+
 def formatear_fecha_archivo(valor: str) -> str:
     f = parsear_fecha(valor)
     if f:
-        return f.isoformat()
+        return f.strftime("%Y-%m-%d")
     limpio = re.sub(r"[^0-9A-Za-z_-]", "", (valor or "").strip())
     return limpio or datetime.now().strftime("%Y-%m-%d")
 
@@ -186,13 +191,12 @@ class SelectorCalendario(tk.Toplevel):
         self._render_dias()
 
     def _elegir_hoy(self) -> None:
-        hoy = date.today()
-        self.var_destino.set(hoy.isoformat())
+        self.var_destino.set(formatear_fecha_visible(date.today()))
         self.destroy()
 
     def _seleccionar_dia(self, dia: int) -> None:
         elegida = date(self.anio, self.mes, dia)
-        self.var_destino.set(elegida.isoformat())
+        self.var_destino.set(formatear_fecha_visible(elegida))
         self.destroy()
 
     def _render_dias(self) -> None:
@@ -417,7 +421,7 @@ class AppRegistro:
             ("Dato", "Dato / notas"),
         ]
 
-        # Fila 1 reservada para sugerencias de nombre justo debajo del campo Nombre
+        # Fila 2 reservada para sugerencias de nombre justo debajo del campo Nombre
         self.sugerencias_frame = tk.Frame(
             left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=6
         )
@@ -460,7 +464,6 @@ class AppRegistro:
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
         for idx, (clave, etiqueta) in enumerate(campos_texto):
-            # Fila 1 = Nombre; Fila 2 = sugerencias debajo de Nombre; Filas 3..7 = resto de campos
             fila = 1 if idx == 0 else (idx + 2)
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
@@ -468,7 +471,7 @@ class AppRegistro:
 
             var = tk.StringVar()
             if clave == "Fecha":
-                var.set(datetime.now().strftime("%Y-%m-%d"))
+                var.set(formatear_fecha_visible())
             if clave == "Nombre":
                 var.trace_add("write", lambda *_: self._comprobar_coincidencia())
             self.vars[clave] = var
@@ -479,14 +482,13 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        # Fecha está en el índice 2 de campos_texto -> fila 2 + 2 = 4
         fila_fecha = 4
         ttk.Button(
             left_outer,
             text="Hoy",
             style="Soft.TButton",
             width=4,
-            command=lambda: self.vars["Fecha"].set(datetime.now().strftime("%Y-%m-%d")),
+            command=lambda: self.vars["Fecha"].set(formatear_fecha_visible()),
         ).grid(row=fila_fecha, column=2, padx=(4, 0), pady=(0, 6))
 
         ttk.Button(
@@ -745,7 +747,7 @@ class AppRegistro:
         try:
             for k, var in self.vars.items():
                 if k == "Fecha":
-                    var.set(datetime.now().strftime("%Y-%m-%d"))
+                    var.set(formatear_fecha_visible())
                 else:
                     var.set("")
             self.var_valoracion.set("")
@@ -782,7 +784,7 @@ class AppRegistro:
                 self.vars["Edad"].set(reg["Edad"])
             if reg.get("Contacto"):
                 self.vars["Contacto"].set(reg["Contacto"])
-            self.vars["Fecha"].set(datetime.now().strftime("%Y-%m-%d"))
+            self.vars["Fecha"].set(formatear_fecha_visible())
         finally:
             self._aplicando_sugerencia = False
 
@@ -1049,7 +1051,7 @@ class AppRegistro:
         if fecha_limpia:
             f_parsed = parsear_fecha(fecha_limpia)
             if f_parsed:
-                fecha_normalizada = f_parsed.isoformat()
+                fecha_normalizada = formatear_fecha_visible(f_parsed)
             else:
                 avisos.append(f"Fecha '{fecha_limpia}' con formato no estándar")
 
@@ -2094,7 +2096,7 @@ class AppRegistro:
                 copiadas = self._copiar_fotos_a_carpeta(
                     [Path(x) for x in nuevas],
                     pid_objetivo or self._siguiente_id_persona(),
-                    reg.get("Fecha") or datetime.now().strftime("%Y-%m-%d"),
+                    reg.get("Fecha") or formatear_fecha_visible(),
                 )
 
                 if pid_objetivo:
