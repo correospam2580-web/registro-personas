@@ -27,6 +27,7 @@ CSV_FILE = BASE_DIR / "datos.csv"
 COLUMNAS = [
     "ID_Persona",
     "Nombre",
+    "Ubicacion",
     "Edad",
     "Fecha",
     "Lugar",
@@ -237,8 +238,8 @@ class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Registro de Personas")
-        self.root.geometry("1340x800")
-        self.root.minsize(1100, 660)
+        self.root.geometry("1340x820")
+        self.root.minsize(1100, 680)
         self.root.configure(bg=BG_APP)
 
         FOTOS_DIR.mkdir(exist_ok=True)
@@ -414,9 +415,10 @@ class AppRegistro:
         self.vars: dict[str, tk.StringVar] = {}
         campos_texto = [
             ("Nombre", "Nombre"),
+            ("Ubicacion", "Ubicación (de dónde es)"),
             ("Edad", "Edad"),
             ("Fecha", "Fecha"),
-            ("Lugar", "Lugar (texto o enlace mapa)"),
+            ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto (tel, @insta...)"),
             ("Dato", "Dato / notas"),
         ]
@@ -464,6 +466,7 @@ class AppRegistro:
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
         for idx, (clave, etiqueta) in enumerate(campos_texto):
+            # idx 0 -> fila 1 (Nombre); fila 2 -> sugerencias; idx >= 1 -> fila idx + 2
             fila = 1 if idx == 0 else (idx + 2)
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
@@ -482,7 +485,8 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        fila_fecha = 4
+        # Fecha está en el índice 3 de campos_texto -> fila 3 + 2 = 5
+        fila_fecha = 5
         ttk.Button(
             left_outer,
             text="Hoy",
@@ -780,6 +784,8 @@ class AppRegistro:
                 self.forzar_nuevo_id = False
             if reg.get("Nombre"):
                 self.vars["Nombre"].set(reg["Nombre"])
+            if reg.get("Ubicacion"):
+                self.vars["Ubicacion"].set(reg["Ubicacion"])
             if reg.get("Edad"):
                 self.vars["Edad"].set(reg["Edad"])
             if reg.get("Contacto"):
@@ -953,12 +959,15 @@ class AppRegistro:
             for cand in sugerencias:
                 pid = cand.get("ID_Persona", "")
                 r_nom = cand.get("Nombre", "")
+                r_ubi = cand.get("Ubicacion", "")
                 r_edad = cand.get("Edad", "")
                 r_con = cand.get("Contacto", "")
                 r_fec = cand.get("Fecha", "")
                 n_ent = cand.get("_total_entradas", "1")
 
                 partes = [f"{r_nom} ({pid})"]
+                if r_ubi:
+                    partes.append(f"de {r_ubi}")
                 if r_edad:
                     partes.append(f"{r_edad}a")
                 if r_con:
@@ -1001,6 +1010,8 @@ class AppRegistro:
         try:
             if reg.get("Nombre"):
                 self.vars["Nombre"].set(reg["Nombre"])
+            if reg.get("Ubicacion"):
+                self.vars["Ubicacion"].set(reg["Ubicacion"])
             if reg.get("Edad"):
                 self.vars["Edad"].set(reg["Edad"])
             if reg.get("Contacto"):
@@ -1226,6 +1237,7 @@ class AppRegistro:
         fila = {
             "ID_Persona": id_persona,
             "Nombre": nombre,
+            "Ubicacion": self.vars["Ubicacion"].get().strip(),
             "Edad": edad_limpia,
             "Fecha": fecha_limpia,
             "Lugar": self.vars["Lugar"].get().strip(),
@@ -1505,6 +1517,8 @@ class AppRegistro:
                 badge_hist.pack(side=tk.LEFT, padx=(0, 8))
 
             titulo = reg.get("Nombre", "")
+            if reg.get("Ubicacion"):
+                titulo += f"  ·  De: {reg['Ubicacion']}"
             if reg.get("Edad"):
                 titulo += f"  ·  {reg['Edad']} años"
             if reg.get("Fecha"):
@@ -1556,7 +1570,11 @@ class AppRegistro:
                 badge_ksf.pack(side=tk.LEFT, padx=(6, 0))
 
             sublinea = "  |  ".join(
-                parte for parte in [reg.get("Lugar", ""), reg.get("Contacto", ""), reg.get("Dato", "")]
+                parte for parte in [
+                    f"Quedada: {reg['Lugar']}" if reg.get("Lugar") else "",
+                    reg.get("Contacto", ""),
+                    reg.get("Dato", ""),
+                ]
                 if parte
             )
             lbl_sub = None
@@ -1696,7 +1714,7 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("540x490")
+        win_edit.geometry("540x530")
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
         win_edit.grab_set()
@@ -1714,9 +1732,10 @@ class AppRegistro:
         ).grid(row=0, column=0, columnspan=3, sticky=tk.W, pady=(0, 10))
 
         campos_editables = [
+            ("Ubicacion", "Ubicación (de dónde es)"),
             ("Edad", "Edad"),
             ("Fecha", "Fecha"),
-            ("Lugar", "Lugar"),
+            ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto"),
             ("Dato", "Dato / notas"),
         ]
@@ -1800,12 +1819,14 @@ class AppRegistro:
         cb_f_edit.bind("<<ComboboxSelected>>", lambda _e: var_f_edit.set(True))
 
         def guardar_cambios():
+            ubicacion_anterior = reg.get("Ubicacion", "")
             edad_anterior = reg.get("Edad", "")
             contacto_anterior = reg.get("Contacto", "")
 
             edad_limpia, fecha_limpia = self._normalizar_y_validar_edad_fecha(
                 vars_edit["Edad"].get(), vars_edit["Fecha"].get()
             )
+            reg["Ubicacion"] = vars_edit["Ubicacion"].get().strip()
             reg["Edad"] = edad_limpia
             reg["Fecha"] = fecha_limpia
             for clave in ("Lugar", "Contacto", "Dato"):
@@ -1821,11 +1842,12 @@ class AppRegistro:
             )
 
             pid_actual = (reg.get("ID_Persona") or "").strip().upper()
+            cambio_ubicacion = reg["Ubicacion"] != ubicacion_anterior
             cambio_edad = reg["Edad"] != edad_anterior
             cambio_contacto = reg["Contacto"] != contacto_anterior
             sincronizadas = 0
 
-            if pid_actual and (cambio_edad or cambio_contacto):
+            if pid_actual and (cambio_ubicacion or cambio_edad or cambio_contacto):
                 otras = [
                     r for idx_r, r in enumerate(self.registros)
                     if idx_r != indice and (r.get("ID_Persona") or "").strip().upper() == pid_actual
@@ -1834,10 +1856,12 @@ class AppRegistro:
                     if messagebox.askyesno(
                         "Sincronizar ficha",
                         f"{pid_actual} tiene {len(otras)} entrada(s) más.\n"
-                        f"¿Quieres actualizar también Edad y Contacto en ellas?",
+                        f"¿Quieres actualizar también Ubicación, Edad y Contacto en ellas?",
                         parent=win_edit,
                     ):
                         for r_otra in otras:
+                            if cambio_ubicacion:
+                                r_otra["Ubicacion"] = reg["Ubicacion"]
                             if cambio_edad:
                                 r_otra["Edad"] = reg["Edad"]
                             if cambio_contacto:
@@ -1917,7 +1941,7 @@ class AppRegistro:
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
-        win.geometry("820x700")
+        win.geometry("820x740")
         win.configure(bg=BG_APP)
         win.bind("<Escape>", lambda _e: win.destroy())
 
@@ -1978,9 +2002,10 @@ class AppRegistro:
         campos_ficha = [
             ("ID_Persona", "ID_Persona"),
             ("Nombre", "Nombre"),
+            ("Ubicacion", "Ubicación (de dónde es)"),
             ("Edad", "Edad"),
             ("Fecha", "Fecha"),
-            ("Lugar", "Lugar"),
+            ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto"),
             ("Dato", "Dato"),
             ("Valoracion", "Valoración (1-10)"),
@@ -2004,7 +2029,7 @@ class AppRegistro:
             ttk.Button(
                 top, text="Abrir mapa", style="Soft.TButton",
                 command=lambda u=lugar_val: webbrowser.open(u)
-            ).grid(row=0, column=2, padx=10)
+            ).grid(row=5, column=2, padx=10)
 
         gal_frame = tk.Frame(
             win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
