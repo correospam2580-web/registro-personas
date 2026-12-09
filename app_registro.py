@@ -3,6 +3,7 @@ import csv
 import re
 import shutil
 import sys
+import tempfile
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -10,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 import webbrowser
 
 try:
-    from PIL import Image, ImageOps, ImageTk
+    from PIL import Image, ImageGrab, ImageOps, ImageTk
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
@@ -228,14 +229,15 @@ class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Registro de Personas")
-        self.root.geometry("1300x780")
-        self.root.minsize(1080, 650)
+        self.root.geometry("1340x800")
+        self.root.minsize(1100, 660)
         self.root.configure(bg=BG_APP)
 
         FOTOS_DIR.mkdir(exist_ok=True)
 
         self.registros: list[dict[str, str]] = []
         self.fotos_pendientes: list[Path] = []
+        self._archivos_temporales: list[Path] = []
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._refs_preview_form: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self.coincidencia_actual: dict[str, str] | None = None
@@ -257,8 +259,29 @@ class AppRegistro:
         style.configure("TFrame", background=BG_APP)
         style.configure("Card.TFrame", background=BG_CARD)
         style.configure("TLabel", background=BG_APP, foreground=TEXT_MAIN)
-        style.configure("TEntry", fieldbackground="#FFFFFF", bordercolor=BORDER_SUBTLE, padding=5)
-        style.configure("TCombobox", fieldbackground="#FFFFFF", bordercolor=BORDER_SUBTLE, padding=4)
+        style.configure("TEntry", fieldbackground="#FFFFFF", foreground=TEXT_MAIN, bordercolor=BORDER_SUBTLE, padding=5)
+
+        # Combobox nítido en estado readonly
+        style.configure(
+            "TCombobox",
+            fieldbackground="#FFFFFF",
+            background="#FFFFFF",
+            foreground=TEXT_MAIN,
+            selectbackground="#FFFFFF",
+            selectforeground=TEXT_MAIN,
+            bordercolor=BORDER_SUBTLE,
+            arrowcolor=TEXT_MAIN,
+            padding=4,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#FFFFFF"), ("focus", "#FFFFFF"), ("!disabled", "#FFFFFF")],
+            foreground=[("readonly", TEXT_MAIN), ("focus", TEXT_MAIN), ("!disabled", TEXT_MAIN)],
+            selectbackground=[("readonly", "#FFFFFF"), ("focus", "#FFFFFF")],
+            selectforeground=[("readonly", TEXT_MAIN), ("focus", TEXT_MAIN)],
+            background=[("readonly", "#F3F5F8"), ("active", "#E5ECF4")],
+        )
+
         style.configure("TCheckbutton", background=BG_CARD, foreground=TEXT_MAIN)
 
         style.configure(
@@ -366,6 +389,10 @@ class AppRegistro:
             pady=2,
         )
         self.lbl_id_persona.pack(side=tk.LEFT, padx=(10, 6))
+
+        ttk.Button(
+            top_form, text="Limpiar", style="Soft.TButton", command=self._limpiar_formulario
+        ).pack(side=tk.RIGHT, padx=(6, 0))
 
         ttk.Button(
             top_form, text="ID nuevo", style="Soft.TButton", command=self._pedir_id_nuevo
@@ -520,8 +547,11 @@ class AppRegistro:
         fotos_btn_frame.grid(row=fila_fotos, column=1, columnspan=3, sticky=tk.EW, pady=(2, 6))
 
         ttk.Button(
-            fotos_btn_frame, text="+ Añadir fotos...", style="Soft.TButton", command=self._seleccionar_fotos
+            fotos_btn_frame, text="+ Añadir...", style="Soft.TButton", command=self._seleccionar_fotos
         ).pack(side=tk.LEFT)
+        ttk.Button(
+            fotos_btn_frame, text="Pegar foto", style="Soft.TButton", command=self._pegar_foto_portapapeles
+        ).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(
             fotos_btn_frame, text="Quitar todas", style="Soft.TButton", command=self._limpiar_fotos_pendientes
         ).pack(side=tk.LEFT, padx=(6, 0))
@@ -558,7 +588,7 @@ class AppRegistro:
         ttk.Label(fila1, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
         self.var_buscar.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(fila1, textvariable=self.var_buscar, width=22).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Entry(fila1, textvariable=self.var_buscar, width=18).pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(fila1, text="KSF:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_ksf = tk.StringVar(value="Todos")
@@ -579,9 +609,9 @@ class AppRegistro:
                 "FH",
             ],
             state="readonly",
-            width=18,
+            width=17,
         )
-        combo_ksf.pack(side=tk.LEFT, padx=(0, 10))
+        combo_ksf.pack(side=tk.LEFT, padx=(0, 8))
         combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Label(fila1, text="Repetirías:").pack(side=tk.LEFT, padx=(0, 4))
@@ -591,10 +621,34 @@ class AppRegistro:
             textvariable=self.var_filtro_rep,
             values=["Todos", "Sí", "No", "Quizás"],
             state="readonly",
-            width=10,
+            width=9,
         )
-        combo_rep.pack(side=tk.LEFT)
+        combo_rep.pack(side=tk.LEFT, padx=(0, 8))
         combo_rep.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+
+        ttk.Label(fila1, text="Fotos:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_filtro_fotos = tk.StringVar(value="Todas")
+        combo_fotos = ttk.Combobox(
+            fila1,
+            textvariable=self.var_filtro_fotos,
+            values=["Todas", "Con foto", "Sin foto"],
+            state="readonly",
+            width=9,
+        )
+        combo_fotos.pack(side=tk.LEFT, padx=(0, 8))
+        combo_fotos.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+
+        ttk.Label(fila1, text="Nota:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_filtro_nota = tk.StringVar(value="Todas")
+        combo_nota = ttk.Combobox(
+            fila1,
+            textvariable=self.var_filtro_nota,
+            values=["Todas", "7+", "8+", "9+"],
+            state="readonly",
+            width=6,
+        )
+        combo_nota.pack(side=tk.LEFT)
+        combo_nota.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         fila2 = tk.Frame(filtros_box, bg=BG_APP)
         fila2.pack(fill=tk.X)
@@ -616,7 +670,7 @@ class AppRegistro:
             textvariable=self.var_orden_fecha,
             values=["Más nuevo → Más antiguo", "Más antiguo → Más nuevo"],
             state="readonly",
-            width=21,
+            width=26,
         )
         combo_orden.pack(side=tk.LEFT)
         combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
@@ -654,10 +708,31 @@ class AppRegistro:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
+    def _limpiar_formulario(self) -> None:
+        for k, var in self.vars.items():
+            if k == "Fecha":
+                var.set(datetime.now().strftime("%Y-%m-%d"))
+            else:
+                var.set("")
+        self.var_valoracion.set("")
+        self.var_repetirias.set("")
+        self.var_k.set(False)
+        self.var_s.set(False)
+        self.var_s_sub.set("S")
+        self.var_f.set(False)
+        self.var_f_sub.set("F")
+        self.forzar_nuevo_id = False
+        self.coincidencia_actual = None
+        self.match_frame.grid_remove()
+        self._limpiar_fotos_pendientes()
+        self._actualizar_etiqueta_id()
+
     def _limpiar_todos_filtros(self) -> None:
         self.var_buscar.set("")
         self.var_filtro_ksf.set("Todos")
         self.var_filtro_rep.set("Todos")
+        self.var_filtro_fotos.set("Todas")
+        self.var_filtro_nota.set("Todas")
         self.var_fecha_desde.set("")
         self.var_fecha_hasta.set("")
         self._refrescar_lista()
@@ -698,9 +773,19 @@ class AppRegistro:
         if not silenciosa:
             self._mostrar_toast(f"Copia creada: {destino_dir.name}")
 
+    def _limpiar_temporales(self) -> None:
+        for tmp_path in self._archivos_temporales:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except Exception:
+                pass
+        self._archivos_temporales.clear()
+
     def _al_cerrar(self) -> None:
         try:
             self._hacer_copia_seguridad(silenciosa=True)
+            self._limpiar_temporales()
         finally:
             self.root.destroy()
 
@@ -833,6 +918,53 @@ class AppRegistro:
                     self.fotos_pendientes.append(p)
             self._actualizar_etiqueta_fotos()
 
+    def _pegar_foto_portapapeles(self) -> None:
+        extensiones_img = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+        # 1) Intentar leer ruta de archivo de texto en el portapapeles
+        try:
+            texto_clip = (self.root.clipboard_get() or "").strip().strip('"').strip("'")
+            if texto_clip:
+                cand_path = Path(texto_clip)
+                if cand_path.exists() and cand_path.is_file() and cand_path.suffix.lower() in extensiones_img:
+                    if cand_path not in self.fotos_pendientes:
+                        self.fotos_pendientes.append(cand_path)
+                        self._actualizar_etiqueta_fotos()
+                        self._mostrar_toast(f"Foto añadida desde ruta: {cand_path.name}")
+                        return
+        except tk.TclError:
+            pass
+
+        # 2) Intentar leer imagen copiada al portapapeles con PIL
+        if HAS_PIL:
+            try:
+                grabbed = ImageGrab.grabclipboard()
+                if isinstance(grabbed, list) and grabbed:
+                    agregadas = 0
+                    for item in grabbed:
+                        p_item = Path(str(item))
+                        if p_item.exists() and p_item.suffix.lower() in extensiones_img and p_item not in self.fotos_pendientes:
+                            self.fotos_pendientes.append(p_item)
+                            agregadas += 1
+                    if agregadas:
+                        self._actualizar_etiqueta_fotos()
+                        self._mostrar_toast(f"{agregadas} foto(s) pegada(s) desde portapapeles")
+                        return
+                elif isinstance(grabbed, Image.Image):
+                    fd, tmp_str = tempfile.mkstemp(suffix=".png", prefix="clip_")
+                    Path(tmp_str).unlink(missing_ok=True)
+                    tmp_path = Path(tmp_str)
+                    grabbed.save(tmp_path, format="PNG")
+                    self._archivos_temporales.append(tmp_path)
+                    self.fotos_pendientes.append(tmp_path)
+                    self._actualizar_etiqueta_fotos()
+                    self._mostrar_toast("Imagen pegada desde portapapeles")
+                    return
+            except Exception:
+                pass
+
+        self._mostrar_toast("No hay imagen ni ruta válida en el portapapeles", es_aviso=True)
+
     def _quitar_foto_pendiente(self, ruta: Path) -> None:
         if ruta in self.fotos_pendientes:
             self.fotos_pendientes.remove(ruta)
@@ -952,23 +1084,7 @@ class AppRegistro:
             writer = csv.DictWriter(f, fieldnames=COLUMNAS, delimiter=";")
             writer.writerow(fila)
 
-        for k, var in self.vars.items():
-            if k == "Fecha":
-                var.set(datetime.now().strftime("%Y-%m-%d"))
-            else:
-                var.set("")
-        self.var_valoracion.set("")
-        self.var_repetirias.set("")
-        self.var_k.set(False)
-        self.var_s.set(False)
-        self.var_s_sub.set("S")
-        self.var_f.set(False)
-        self.var_f_sub.set("F")
-        self.forzar_nuevo_id = False
-        self.coincidencia_actual = None
-        self.match_frame.grid_remove()
-        self._limpiar_fotos_pendientes()
-
+        self._limpiar_formulario()
         self._cargar_registros()
         self._mostrar_toast(f"Guardado: {nombre} ({id_persona})")
 
@@ -1052,6 +1168,8 @@ class AppRegistro:
             self.var_buscar.get().strip()
             or self.var_filtro_ksf.get() != "Todos"
             or self.var_filtro_rep.get() != "Todos"
+            or self.var_filtro_fotos.get() != "Todas"
+            or self.var_filtro_nota.get() != "Todas"
             or self.var_fecha_desde.get().strip()
             or self.var_fecha_hasta.get().strip()
         )
@@ -1066,6 +1184,23 @@ class AppRegistro:
         rep_filtro = self.var_filtro_rep.get()
         if rep_filtro != "Todos" and (reg.get("Repetirias") or "") != rep_filtro:
             return False
+
+        fotos_filtro = self.var_filtro_fotos.get()
+        tiene_fotos = bool([p for p in (reg.get("Fotos") or "").split("|") if p])
+        if fotos_filtro == "Con foto" and not tiene_fotos:
+            return False
+        if fotos_filtro == "Sin foto" and tiene_fotos:
+            return False
+
+        nota_filtro = self.var_filtro_nota.get()
+        if nota_filtro in {"7+", "8+", "9+"}:
+            min_nota = int(nota_filtro[0])
+            try:
+                val_num = float((reg.get("Valoracion") or "").replace(",", "."))
+                if val_num < min_nota:
+                    return False
+            except ValueError:
+                return False
 
         ksf_val = (reg.get("KSF") or "").upper()
         _, tiene_s, var_s, tiene_f, var_f = parsear_ksf_texto(ksf_val)
@@ -1106,6 +1241,12 @@ class AppRegistro:
         for widget in self.lista_inner.winfo_children():
             widget.destroy()
         self._refs_imagenes.clear()
+
+        conteo_por_id: dict[str, int] = {}
+        for r in self.registros:
+            pid = (r.get("ID_Persona") or "").strip().upper()
+            if pid:
+                conteo_por_id[pid] = conteo_por_id.get(pid, 0) + 1
 
         total_registros = len(self.registros)
         pares_filtrados: list[tuple[int, dict[str, str]]] = [
@@ -1180,16 +1321,30 @@ class AppRegistro:
             top_row = tk.Frame(info, bg=BG_CARD)
             top_row.pack(fill=tk.X)
 
+            pid_actual = (reg.get("ID_Persona") or "").strip().upper()
             badge_id = tk.Label(
                 top_row,
-                text=reg.get("ID_Persona", ""),
+                text=pid_actual,
                 bg=ACCENT_SOFT,
                 fg=ACCENT,
                 font=("Segoe UI", 8, "bold"),
                 padx=6,
                 pady=1,
             )
-            badge_id.pack(side=tk.LEFT, padx=(0, 8))
+            badge_id.pack(side=tk.LEFT, padx=(0, 6))
+
+            cant_entradas = conteo_por_id.get(pid_actual, 1)
+            if cant_entradas > 1:
+                badge_hist = tk.Label(
+                    top_row,
+                    text=f"{cant_entradas} registros",
+                    bg="#EDF2F7",
+                    fg=TEXT_MAIN,
+                    font=("Segoe UI", 8, "bold"),
+                    padx=6,
+                    pady=1,
+                )
+                badge_hist.pack(side=tk.LEFT, padx=(0, 8))
 
             titulo = reg.get("Nombre", "")
             if reg.get("Edad"):
@@ -1507,7 +1662,6 @@ class AppRegistro:
                 var_f_sub_edit.get(),
             )
 
-            # Sincronizar Edad o Contacto en otras entradas del mismo ID_Persona si cambiaron
             pid_actual = (reg.get("ID_Persona") or "").strip().upper()
             cambio_edad = reg["Edad"] != edad_anterior
             cambio_contacto = reg["Contacto"] != contacto_anterior
@@ -1583,9 +1737,7 @@ class AppRegistro:
 
         self._sobrescribir_csv()
         self._refrescar_lista()
-        self._mostrar_toast(
-            f"Foto desvinculada ({len(objetivos)} entrada(s))"
-        )
+        self._mostrar_toast(f"Foto desvinculada ({len(objetivos)} entrada(s))")
         self._abrir_detalle(indice, win_detalle)
 
     def _abrir_detalle(self, indice: int, ventana_previa: tk.Toplevel | None = None) -> None:
