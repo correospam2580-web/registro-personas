@@ -87,6 +87,46 @@ def formatear_fecha_archivo(valor: str) -> str:
     return limpio or datetime.now().strftime("%Y-%m-%d")
 
 
+def es_anio_nacimiento(num: int) -> bool:
+    return 1900 <= num <= date.today().year
+
+
+def edad_desde_anio(anio: int, fecha_ref: date | None = None) -> int:
+    ref = fecha_ref or date.today()
+    edad = ref.year - anio
+    return max(0, edad)
+
+
+def anio_desde_edad(edad: int, fecha_ref: date | None = None) -> int:
+    ref = fecha_ref or date.today()
+    return ref.year - edad
+
+
+def alternar_edad_o_anio_texto(valor: str, fecha_ref: date | None = None) -> str:
+    limpio = (valor or "").strip()
+    if not re.fullmatch(r"\d{1,4}", limpio):
+        return limpio
+    num = int(limpio)
+    if es_anio_nacimiento(num):
+        return str(edad_desde_anio(num, fecha_ref))
+    if 0 <= num <= 125:
+        return str(anio_desde_edad(num, fecha_ref))
+    return limpio
+
+
+def formatear_edad_o_anio_card(valor: str) -> str:
+    limpio = (valor or "").strip()
+    if not limpio:
+        return ""
+    if re.fullmatch(r"\d{4}", limpio):
+        num = int(limpio)
+        if es_anio_nacimiento(num):
+            return str(num)
+    if re.fullmatch(r"\d{1,3}", limpio):
+        return f"{limpio} años"
+    return limpio
+
+
 def construir_ksf_texto(tiene_k: bool, tiene_s: bool, var_s: str, tiene_f: bool, var_f: str) -> str:
     partes: list[str] = []
     if tiene_k:
@@ -315,7 +355,7 @@ class AppRegistro:
 
         rb_completa = ttk.Radiobutton(
             box,
-            text="Completa:  Dani Granada (PER-0012)  ·  26  ·  @dani_gr  ·  3 reg.",
+            text="Completa:  Dani Granada (PER-0012)  ·  2006  ·  @dani_gr  ·  3 reg.",
             variable=estilo_var,
             value="completa",
         )
@@ -370,6 +410,19 @@ class AppRegistro:
         if n_ent > 1:
             partes.append(f"{n_ent} reg.")
         return "  ·  ".join(p for p in partes if p)
+
+    def _convertir_campo_edad_anio(self, var_edad: tk.StringVar, var_fecha: tk.StringVar | None = None) -> None:
+        actual = var_edad.get().strip()
+        if not actual:
+            self._mostrar_toast("Escribe primero una edad o un año (ej. 2006)", es_aviso=True)
+            return
+        fecha_ref = parsear_fecha(var_fecha.get()) if var_fecha is not None else None
+        convertido = alternar_edad_o_anio_texto(actual, fecha_ref)
+        if convertido == actual:
+            self._mostrar_toast("Usa un número de edad o un año de 4 dígitos (ej. 2006)", es_aviso=True)
+            return
+        var_edad.set(convertido)
+        self._mostrar_toast(f"Cambiado: {actual} → {convertido}")
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -526,7 +579,7 @@ class AppRegistro:
         campos_texto = [
             ("Nombre", "Nombre"),
             ("Ubicacion", "Ubicación (de dónde es)"),
-            ("Edad", "Edad"),
+            ("Edad", "Edad o año (ej. 2006)"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto (tel, @insta...)"),
@@ -594,6 +647,16 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
+        # Edad/Año está en índice 2 -> fila 4
+        fila_edad = 4
+        ttk.Button(
+            left_outer,
+            text="Edad ↔ Año",
+            style="Soft.TButton",
+            command=lambda: self._convertir_campo_edad_anio(self.vars["Edad"], self.vars["Fecha"]),
+        ).grid(row=fila_edad, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
+
+        # Fecha está en el índice 3 de campos_texto -> fila 5
         fila_fecha = 5
         ttk.Button(
             left_outer,
@@ -1138,13 +1201,16 @@ class AppRegistro:
         avisos: list[str] = []
 
         if edad_limpia:
-            m = re.search(r"\d+", edad_limpia)
-            if m and m.group(0) == edad_limpia:
+            if re.fullmatch(r"\d{4}", edad_limpia):
+                anio_num = int(edad_limpia)
+                if not es_anio_nacimiento(anio_num):
+                    avisos.append(f"Año '{edad_limpia}' fuera de rango")
+            elif re.fullmatch(r"\d{1,3}", edad_limpia):
                 num_edad = int(edad_limpia)
                 if not (0 < num_edad <= 120):
                     avisos.append(f"Edad '{edad_limpia}' fuera de rango habitual")
             else:
-                avisos.append(f"Edad '{edad_limpia}' sin formato numérico")
+                avisos.append(f"Edad/año '{edad_limpia}' sin formato numérico")
 
         fecha_normalizada = fecha_limpia
         if fecha_limpia:
@@ -1607,8 +1673,9 @@ class AppRegistro:
             titulo = reg.get("Nombre", "")
             if reg.get("Ubicacion"):
                 titulo += f"  ·  {reg['Ubicacion']}"
-            if reg.get("Edad"):
-                titulo += f"  ·  {reg['Edad']} años"
+            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""))
+            if edad_txt:
+                titulo += f"  ·  {edad_txt}"
             if reg.get("Fecha"):
                 titulo += f"  ·  {reg['Fecha']}"
 
@@ -1802,7 +1869,7 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("540x530")
+        win_edit.geometry("560x530")
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
         win_edit.grab_set()
@@ -1821,7 +1888,7 @@ class AppRegistro:
 
         campos_editables = [
             ("Ubicacion", "Ubicación (de dónde es)"),
-            ("Edad", "Edad"),
+            ("Edad", "Edad o año (ej. 2006)"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto"),
@@ -1835,8 +1902,15 @@ class AppRegistro:
             )
             var = tk.StringVar(value=reg.get(clave, ""))
             vars_edit[clave] = var
-            ttk.Entry(frame, textvariable=var, width=34).grid(row=idx, column=1, sticky=tk.EW, pady=4)
-            if clave == "Fecha":
+            ttk.Entry(frame, textvariable=var, width=32).grid(row=idx, column=1, sticky=tk.EW, pady=4)
+            if clave == "Edad":
+                ttk.Button(
+                    frame,
+                    text="Edad ↔ Año",
+                    style="Soft.TButton",
+                    command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): self._convertir_campo_edad_anio(v_ed, v_fe),
+                ).grid(row=idx, column=2, padx=(6, 0), pady=4)
+            elif clave == "Fecha":
                 ttk.Button(
                     frame,
                     text="Calendario",
@@ -1944,7 +2018,7 @@ class AppRegistro:
                     if messagebox.askyesno(
                         "Sincronizar ficha",
                         f"{pid_actual} tiene {len(otras)} entrada(s) más.\n"
-                        f"¿Quieres actualizar también Ubicación, Edad y Contacto en ellas?",
+                        f"¿Quieres actualizar también Ubicación, Edad/año y Contacto en ellas?",
                         parent=win_edit,
                     ):
                         for r_otra in otras:
@@ -2091,7 +2165,7 @@ class AppRegistro:
             ("ID_Persona", "ID_Persona"),
             ("Nombre", "Nombre"),
             ("Ubicacion", "Ubicación"),
-            ("Edad", "Edad"),
+            ("Edad", "Edad / Año"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto"),
@@ -2101,6 +2175,22 @@ class AppRegistro:
             ("KSF", "KSF"),
         ]
 
+        edad_raw_ficha = reg.get("Edad", "")
+        fecha_ref_ficha = parsear_fecha(reg.get("Fecha", ""))
+        edad_mostrar_var = tk.StringVar(value=formatear_edad_o_anio_card(edad_raw_ficha) or "—")
+        edad_alternada_activo = {"flag": False}
+
+        def alternar_vista_edad_ficha():
+            if not edad_raw_ficha:
+                return
+            if not edad_alternada_activo["flag"]:
+                conv = alternar_edad_o_anio_texto(edad_raw_ficha, fecha_ref_ficha)
+                edad_mostrar_var.set(formatear_edad_o_anio_card(conv))
+                edad_alternada_activo["flag"] = True
+            else:
+                edad_mostrar_var.set(formatear_edad_o_anio_card(edad_raw_ficha))
+                edad_alternada_activo["flag"] = False
+
         for row_idx, (clave, etiqueta) in enumerate(campos_ficha):
             valor = reg.get(clave, "") or "—"
             if clave == "Valoracion" and reg.get(clave):
@@ -2108,9 +2198,21 @@ class AppRegistro:
             tk.Label(top, text=f"{etiqueta}:", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")).grid(
                 row=row_idx, column=0, sticky=tk.W, padx=(0, 10), pady=2
             )
-            tk.Label(top, text=valor, bg=BG_CARD, fg=TEXT_MAIN, wraplength=540, justify=tk.LEFT).grid(
-                row=row_idx, column=1, sticky=tk.W, pady=2
-            )
+            if clave == "Edad":
+                tk.Label(top, textvariable=edad_mostrar_var, bg=BG_CARD, fg=TEXT_MAIN, wraplength=540, justify=tk.LEFT).grid(
+                    row=row_idx, column=1, sticky=tk.W, pady=2
+                )
+                if re.fullmatch(r"\d{1,4}", edad_raw_ficha.strip()):
+                    ttk.Button(
+                        top,
+                        text="Ver edad / año",
+                        style="Soft.TButton",
+                        command=alternar_vista_edad_ficha,
+                    ).grid(row=row_idx, column=2, padx=10)
+            else:
+                tk.Label(top, text=valor, bg=BG_CARD, fg=TEXT_MAIN, wraplength=540, justify=tk.LEFT).grid(
+                    row=row_idx, column=1, sticky=tk.W, pady=2
+                )
 
         lugar_val = reg.get("Lugar", "").strip()
         if lugar_val.startswith(("http://", "https://")):
