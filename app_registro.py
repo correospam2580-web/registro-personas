@@ -92,14 +92,6 @@ def es_anio_nacimiento(num: int) -> bool:
 
 
 def parsear_cumpleanos_o_nacimiento(valor: str) -> tuple[str, date | None, tuple[int, int] | None, int | None]:
-    """
-    Analiza el valor del campo Edad/Cumpleaños.
-    Devuelve:
-      - tipo: "fecha" | "mes_anio" | "anio" | "rango_anios" | "edad" | "otro"
-      - fecha_cumple: date si hay día, mes y año exactos
-      - mes_anio: (mes, anio) si hay mes y año
-      - anio: int si hay año único o rango de años
-    """
     texto = (valor or "").strip()
     if not texto:
         return "otro", None, None, None
@@ -171,14 +163,6 @@ def alternar_edad_o_anio_con_memoria(
     valor_previo_guardado: str | None = None,
     fecha_ref: date | None = None,
 ) -> tuple[str, str | None]:
-    """
-    Devuelve (nuevo_valor, nuevo_valor_previo_guardado).
-    Soporta:
-      - Fecha exacta (17-03-2006 / 17/03/2006) -> edad exacta -> fecha exacta
-      - Mes y año (08-2006 / 08/2006) -> edad exacta -> mes y año
-      - Año (2006) -> edad -> año exacto
-      - Edad (22) -> rango de años probable -> edad original
-    """
     limpio = (valor_actual or "").strip()
     previo = (valor_previo_guardado or "").strip() or None
 
@@ -186,6 +170,11 @@ def alternar_edad_o_anio_con_memoria(
         m_prev = re.fullmatch(r"(\d{1,3})(?:\s*años?)?", limpio, re.IGNORECASE)
         if m_prev and limpio != previo:
             return previo, None
+        if re.fullmatch(r"\d{4}[-–]\d{4}", limpio):
+            return previo, None
+
+    if not previo and re.fullmatch(r"\d{4}[-–]\d{4}", limpio):
+        return limpio.replace("–", "-"), None
 
     tipo, f_cumple, mes_anio, anio = parsear_cumpleanos_o_nacimiento(limpio)
 
@@ -603,7 +592,7 @@ class AppRegistro:
             actual, self._valor_previo_edad_form, fecha_ref
         )
         if convertido == actual and nuevo_previo == self._valor_previo_edad_form:
-            self._mostrar_toast("Formato no reconocido (ej. 22, 2006, 08-2006 o 17-03-2006)", es_aviso=True)
+            self._mostrar_toast("Formato no reconocido (ej. 24, 2006, 08-2006 o 17-03-2006)", es_aviso=True)
             return
         self._valor_previo_edad_form = nuevo_previo
         var_edad.set(convertido)
