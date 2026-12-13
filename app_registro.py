@@ -93,13 +93,14 @@ def es_anio_nacimiento(num: int) -> bool:
 
 def edad_desde_anio(anio: int, fecha_ref: date | None = None) -> int:
     ref = fecha_ref or date.today()
-    edad = ref.year - anio
-    return max(0, edad)
+    return max(0, ref.year - anio)
 
 
-def anio_desde_edad(edad: int, fecha_ref: date | None = None) -> int:
+def rango_anios_desde_edad(edad: int, fecha_ref: date | None = None) -> tuple[int, int]:
     ref = fecha_ref or date.today()
-    return ref.year - edad
+    anio_cumplido = ref.year - edad
+    anio_sin_cumplir = anio_cumplido - 1
+    return anio_sin_cumplir, anio_cumplido
 
 
 def alternar_edad_o_anio_texto(valor: str, fecha_ref: date | None = None) -> str:
@@ -110,11 +111,12 @@ def alternar_edad_o_anio_texto(valor: str, fecha_ref: date | None = None) -> str
     if es_anio_nacimiento(num):
         return str(edad_desde_anio(num, fecha_ref))
     if 0 <= num <= 125:
-        return str(anio_desde_edad(num, fecha_ref))
+        anio_min, anio_max = rango_anios_desde_edad(num, fecha_ref)
+        return f"{anio_min}-{anio_max}"
     return limpio
 
 
-def formatear_edad_o_anio_card(valor: str) -> str:
+def formatear_edad_o_anio_card(valor: str, fecha_ref: date | None = None) -> str:
     limpio = (valor or "").strip()
     if not limpio:
         return ""
@@ -124,6 +126,26 @@ def formatear_edad_o_anio_card(valor: str) -> str:
             return str(num)
     if re.fullmatch(r"\d{1,3}", limpio):
         return f"{limpio} años"
+    if re.fullmatch(r"\d{4}-\d{4}", limpio):
+        return limpio
+    return limpio
+
+
+def descripcion_detallada_edad_o_anio(valor: str, fecha_ref: date | None = None) -> str:
+    limpio = (valor or "").strip()
+    if not limpio:
+        return "—"
+    if re.fullmatch(r"\d{4}", limpio):
+        num = int(limpio)
+        if es_anio_nacimiento(num):
+            edad_est = edad_desde_anio(num, fecha_ref)
+            return f"Año {num} (unos {edad_est} años)"
+    if re.fullmatch(r"\d{1,3}", limpio):
+        edad_num = int(limpio)
+        anio_min, anio_max = rango_anios_desde_edad(edad_num, fecha_ref)
+        return f"{edad_num} años (posible nacimiento {anio_min}–{anio_max})"
+    if re.fullmatch(r"\d{4}-\d{4}", limpio):
+        return f"Posible nacimiento {limpio.replace('-', '–')}"
     return limpio
 
 
@@ -414,7 +436,7 @@ class AppRegistro:
     def _convertir_campo_edad_anio(self, var_edad: tk.StringVar, var_fecha: tk.StringVar | None = None) -> None:
         actual = var_edad.get().strip()
         if not actual:
-            self._mostrar_toast("Escribe primero una edad o un año (ej. 2006)", es_aviso=True)
+            self._mostrar_toast("Escribe una edad o un año (ej. 2006 o 21)", es_aviso=True)
             return
         fecha_ref = parsear_fecha(var_fecha.get()) if var_fecha is not None else None
         convertido = alternar_edad_o_anio_texto(actual, fecha_ref)
@@ -422,7 +444,10 @@ class AppRegistro:
             self._mostrar_toast("Usa un número de edad o un año de 4 dígitos (ej. 2006)", es_aviso=True)
             return
         var_edad.set(convertido)
-        self._mostrar_toast(f"Cambiado: {actual} → {convertido}")
+        if re.fullmatch(r"\d{4}-\d{4}", convertido):
+            self._mostrar_toast(f"Posible año de nacimiento: {convertido.replace('-', '–')}")
+        else:
+            self._mostrar_toast(f"Cambiado: {actual} → {convertido}")
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -1205,6 +1230,10 @@ class AppRegistro:
                 anio_num = int(edad_limpia)
                 if not es_anio_nacimiento(anio_num):
                     avisos.append(f"Año '{edad_limpia}' fuera de rango")
+            elif re.fullmatch(r"\d{4}-\d{4}", edad_limpia):
+                a1_str, a2_str = edad_limpia.split("-")
+                if not (es_anio_nacimiento(int(a1_str)) and es_anio_nacimiento(int(a2_str))):
+                    avisos.append(f"Rango de años '{edad_limpia}' fuera de rango")
             elif re.fullmatch(r"\d{1,3}", edad_limpia):
                 num_edad = int(edad_limpia)
                 if not (0 < num_edad <= 120):
@@ -1673,7 +1702,7 @@ class AppRegistro:
             titulo = reg.get("Nombre", "")
             if reg.get("Ubicacion"):
                 titulo += f"  ·  {reg['Ubicacion']}"
-            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""))
+            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""), parsear_fecha(reg.get("Fecha", "")))
             if edad_txt:
                 titulo += f"  ·  {edad_txt}"
             if reg.get("Fecha"):
@@ -2177,7 +2206,7 @@ class AppRegistro:
 
         edad_raw_ficha = reg.get("Edad", "")
         fecha_ref_ficha = parsear_fecha(reg.get("Fecha", ""))
-        edad_mostrar_var = tk.StringVar(value=formatear_edad_o_anio_card(edad_raw_ficha) or "—")
+        edad_mostrar_var = tk.StringVar(value=descripcion_detallada_edad_o_anio(edad_raw_ficha, fecha_ref_ficha))
         edad_alternada_activo = {"flag": False}
 
         def alternar_vista_edad_ficha():
@@ -2185,10 +2214,10 @@ class AppRegistro:
                 return
             if not edad_alternada_activo["flag"]:
                 conv = alternar_edad_o_anio_texto(edad_raw_ficha, fecha_ref_ficha)
-                edad_mostrar_var.set(formatear_edad_o_anio_card(conv))
+                edad_mostrar_var.set(descripcion_detallada_edad_o_anio(conv, fecha_ref_ficha))
                 edad_alternada_activo["flag"] = True
             else:
-                edad_mostrar_var.set(formatear_edad_o_anio_card(edad_raw_ficha))
+                edad_mostrar_var.set(descripcion_detallada_edad_o_anio(edad_raw_ficha, fecha_ref_ficha))
                 edad_alternada_activo["flag"] = False
 
         for row_idx, (clave, etiqueta) in enumerate(campos_ficha):
