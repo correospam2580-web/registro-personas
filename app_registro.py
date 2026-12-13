@@ -103,20 +103,40 @@ def rango_anios_desde_edad(edad: int, fecha_ref: date | None = None) -> tuple[in
     return anio_sin_cumplir, anio_cumplido
 
 
-def alternar_edad_o_anio_texto(valor: str, fecha_ref: date | None = None) -> str:
-    limpio = (valor or "").strip()
+def alternar_edad_o_anio_con_memoria(
+    valor_actual: str,
+    valor_previo_guardado: str | None = None,
+    fecha_ref: date | None = None,
+) -> tuple[str, str | None]:
+    """
+    Devuelve (nuevo_valor, nuevo_valor_previo_guardado).
+    Si se parte de un año exacto (ej. 2001) y se pasa a edad (25), guarda '2001'
+    para que al volver a pulsar regrese a '2001' y no a un rango '2000-2001'.
+    """
+    limpio = (valor_actual or "").strip()
+    previo = (valor_previo_guardado or "").strip() or None
+
+    if previo and re.fullmatch(r"\d{1,4}", previo):
+        m_prev = re.fullmatch(r"(\d{1,4})(?:\s*años?)?", limpio, re.IGNORECASE)
+        if m_prev and m_prev.group(1) != previo:
+            return previo, None
+
+    if re.fullmatch(r"\d{4}-\d{4}", limpio):
+        return limpio, previo
+
     if not re.fullmatch(r"\d{1,4}", limpio):
-        return limpio
+        return limpio, previo
+
     num = int(limpio)
     if es_anio_nacimiento(num):
-        return str(edad_desde_anio(num, fecha_ref))
+        return str(edad_desde_anio(num, fecha_ref)), str(num)
     if 0 <= num <= 125:
         anio_min, anio_max = rango_anios_desde_edad(num, fecha_ref)
-        return f"{anio_min}-{anio_max}"
-    return limpio
+        return f"{anio_min}-{anio_max}", str(num)
+    return limpio, previo
 
 
-def formatear_edad_o_anio_card(valor: str, fecha_ref: date | None = None) -> str:
+def formatear_edad_o_anio_card(valor: str) -> str:
     limpio = (valor or "").strip()
     if not limpio:
         return ""
@@ -127,7 +147,7 @@ def formatear_edad_o_anio_card(valor: str, fecha_ref: date | None = None) -> str
     if re.fullmatch(r"\d{1,3}", limpio):
         return f"{limpio} años"
     if re.fullmatch(r"\d{4}-\d{4}", limpio):
-        return limpio
+        return limpio.replace("-", "–")
     return limpio
 
 
@@ -147,6 +167,54 @@ def descripcion_detallada_edad_o_anio(valor: str, fecha_ref: date | None = None)
     if re.fullmatch(r"\d{4}-\d{4}", limpio):
         return f"Posible nacimiento {limpio.replace('-', '–')}"
     return limpio
+
+
+def coincide_filtro_edad_o_anio(valor_registro: str, filtro_raw: str, fecha_ref: date | None = None) -> bool:
+    filtro = re.sub(r"\s+", "", (filtro_raw or "").strip())
+    if not filtro:
+        return True
+    valor = (valor_registro or "").strip()
+    if not valor:
+        return False
+
+    # Construir conjuntos de años posibles y edades posibles del registro
+    anios_reg: set[int] = set()
+    edades_reg: set[int] = set()
+
+    if re.fullmatch(r"\d{4}", valor):
+        num = int(valor)
+        if es_anio_nacimiento(num):
+            anios_reg.add(num)
+            edades_reg.add(edad_desde_anio(num, fecha_ref))
+    elif re.fullmatch(r"\d{4}[-–]\d{4}", valor):
+        a1, a2 = [int(x) for x in re.split(r"[-–]", valor)]
+        lo, hi = min(a1, a2), max(a1, a2)
+        for a in range(lo, hi + 1):
+            anios_reg.add(a)
+            edades_reg.add(edad_desde_anio(a, fecha_ref))
+    elif re.fullmatch(r"\d{1,3}", valor):
+        ed = int(valor)
+        edades_reg.add(ed)
+        a_min, a_max = rango_anios_desde_edad(ed, fecha_ref)
+        anios_reg.update({a_min, a_max})
+
+    # Comprobar si el filtro es un rango (ej. 2000-2006, 2000–2006, 18-25)
+    m_rango = re.fullmatch(r"(\d{1,4})[-–](\d{1,4})", filtro)
+    if m_rango:
+        n1, n2 = int(m_rango.group(1)), int(m_rango.group(2))
+        lo, hi = min(n1, n2), max(n1, n2)
+        if lo >= 1900 and hi >= 1900:
+            return any(lo <= a <= hi for a in anios_reg)
+        return any(lo <= e <= hi for e in edades_reg)
+
+    # Filtro de número único: año de 4 dígitos o edad
+    if re.fullmatch(r"\d{1,4}", filtro):
+        num_f = int(filtro)
+        if es_anio_nacimiento(num_f):
+            return num_f in anios_reg
+        return num_f in edades_reg
+
+    return filtro.lower() in valor.lower()
 
 
 def construir_ksf_texto(tiene_k: bool, tiene_s: bool, var_s: str, tiene_f: bool, var_f: str) -> str:
@@ -302,8 +370,8 @@ class AppRegistro:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Registro de Personas")
-        self.root.geometry("1340x820")
-        self.root.minsize(1100, 680)
+        self.root.geometry("1380x820")
+        self.root.minsize(1120, 680)
         self.root.configure(bg=BG_APP)
 
         FOTOS_DIR.mkdir(exist_ok=True)
@@ -321,6 +389,7 @@ class AppRegistro:
         self._aplicando_sugerencia: bool = False
         self._toast_after_id: str | None = None
         self._ultimo_hash_backup: str = ""
+        self._valor_previo_edad_form: str | None = None
         self.entry_nombre: ttk.Entry | None = None
 
         self._configurar_estilos()
@@ -433,16 +502,20 @@ class AppRegistro:
             partes.append(f"{n_ent} reg.")
         return "  ·  ".join(p for p in partes if p)
 
-    def _convertir_campo_edad_anio(self, var_edad: tk.StringVar, var_fecha: tk.StringVar | None = None) -> None:
+    def _convertir_campo_edad_anio_form(self) -> None:
+        var_edad = self.vars["Edad"]
         actual = var_edad.get().strip()
         if not actual:
-            self._mostrar_toast("Escribe una edad o un año (ej. 2006 o 21)", es_aviso=True)
+            self._mostrar_toast("Escribe una edad o un año (ej. 2001 o 21)", es_aviso=True)
             return
-        fecha_ref = parsear_fecha(var_fecha.get()) if var_fecha is not None else None
-        convertido = alternar_edad_o_anio_texto(actual, fecha_ref)
-        if convertido == actual:
-            self._mostrar_toast("Usa un número de edad o un año de 4 dígitos (ej. 2006)", es_aviso=True)
+        fecha_ref = parsear_fecha(self.vars["Fecha"].get())
+        convertido, nuevo_previo = alternar_edad_o_anio_con_memoria(
+            actual, self._valor_previo_edad_form, fecha_ref
+        )
+        if convertido == actual and nuevo_previo == self._valor_previo_edad_form:
+            self._mostrar_toast("Usa un número de edad o un año de 4 dígitos (ej. 2001)", es_aviso=True)
             return
+        self._valor_previo_edad_form = nuevo_previo
         var_edad.set(convertido)
         if re.fullmatch(r"\d{4}-\d{4}", convertido):
             self._mostrar_toast(f"Posible año de nacimiento: {convertido.replace('-', '–')}")
@@ -535,6 +608,21 @@ class AppRegistro:
             if m:
                 max_num = max(max_num, int(m.group(1)))
         return f"PER-{max_num + 1:04d}"
+
+    def _actualizar_valores_filtro_id(self) -> None:
+        ids_existentes = sorted(
+            {
+                (r.get("ID_Persona") or "").strip().upper()
+                for r in self.registros
+                if (r.get("ID_Persona") or "").strip()
+            }
+        )
+        actual = self.var_filtro_id.get() if hasattr(self, "var_filtro_id") else "Todos"
+        opciones = ["Todos", "Solo repetidos (> 1 reg.)"] + ids_existentes
+        if hasattr(self, "combo_filtro_id"):
+            self.combo_filtro_id["values"] = opciones
+            if actual not in opciones:
+                self.var_filtro_id.set("Todos")
 
     def _construir_interfaz(self) -> None:
         header = tk.Frame(
@@ -678,7 +766,7 @@ class AppRegistro:
             left_outer,
             text="Edad ↔ Año",
             style="Soft.TButton",
-            command=lambda: self._convertir_campo_edad_anio(self.vars["Edad"], self.vars["Fecha"]),
+            command=self._convertir_campo_edad_anio_form,
         ).grid(row=fila_edad, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
         # Fecha está en el índice 3 de campos_texto -> fila 5
@@ -822,7 +910,24 @@ class AppRegistro:
         ttk.Label(fila1, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
         self.var_buscar.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(fila1, textvariable=self.var_buscar, width=18).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Entry(fila1, textvariable=self.var_buscar, width=16).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Label(fila1, text="Edad/Año:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_filtro_edad = tk.StringVar()
+        self.var_filtro_edad.trace_add("write", lambda *_: self._refrescar_lista())
+        ttk.Entry(fila1, textvariable=self.var_filtro_edad, width=12).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Label(fila1, text="ID / Repetidos:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_filtro_id = tk.StringVar(value="Todos")
+        self.combo_filtro_id = ttk.Combobox(
+            fila1,
+            textvariable=self.var_filtro_id,
+            values=["Todos", "Solo repetidos (> 1 reg.)"],
+            state="readonly",
+            width=21,
+        )
+        self.combo_filtro_id.pack(side=tk.LEFT, padx=(0, 8))
+        self.combo_filtro_id.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Label(fila1, text="KSF:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_ksf = tk.StringVar(value="Todos")
@@ -843,15 +948,18 @@ class AppRegistro:
                 "FH",
             ],
             state="readonly",
-            width=17,
+            width=16,
         )
-        combo_ksf.pack(side=tk.LEFT, padx=(0, 8))
+        combo_ksf.pack(side=tk.LEFT)
         combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
-        ttk.Label(fila1, text="Repetirías:").pack(side=tk.LEFT, padx=(0, 4))
+        fila2 = tk.Frame(filtros_box, bg=BG_APP)
+        fila2.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(fila2, text="Repetirías:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_rep = tk.StringVar(value="Todos")
         combo_rep = ttk.Combobox(
-            fila1,
+            fila2,
             textvariable=self.var_filtro_rep,
             values=["Todos", "Sí", "No", "Quizás"],
             state="readonly",
@@ -860,10 +968,10 @@ class AppRegistro:
         combo_rep.pack(side=tk.LEFT, padx=(0, 8))
         combo_rep.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
-        ttk.Label(fila1, text="Fotos:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(fila2, text="Fotos:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_fotos = tk.StringVar(value="Todas")
         combo_fotos = ttk.Combobox(
-            fila1,
+            fila2,
             textvariable=self.var_filtro_fotos,
             values=["Todas", "Con foto", "Sin foto"],
             state="readonly",
@@ -872,20 +980,17 @@ class AppRegistro:
         combo_fotos.pack(side=tk.LEFT, padx=(0, 8))
         combo_fotos.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
-        ttk.Label(fila1, text="Nota:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(fila2, text="Nota:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_nota = tk.StringVar(value="Todas")
         combo_nota = ttk.Combobox(
-            fila1,
+            fila2,
             textvariable=self.var_filtro_nota,
             values=["Todas", "7+", "8+", "9+"],
             state="readonly",
             width=6,
         )
-        combo_nota.pack(side=tk.LEFT)
+        combo_nota.pack(side=tk.LEFT, padx=(0, 10))
         combo_nota.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
-
-        fila2 = tk.Frame(filtros_box, bg=BG_APP)
-        fila2.pack(fill=tk.X)
 
         ttk.Label(fila2, text="Desde:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_desde = tk.StringVar()
@@ -895,12 +1000,15 @@ class AppRegistro:
         ttk.Label(fila2, text="Hasta:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_hasta = tk.StringVar()
         self.var_fecha_hasta.trace_add("write", lambda *_: self._refrescar_lista())
-        ttk.Entry(fila2, textvariable=self.var_fecha_hasta, width=11).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Entry(fila2, textvariable=self.var_fecha_hasta, width=11).pack(side=tk.LEFT)
 
-        ttk.Label(fila2, text="Orden:").pack(side=tk.LEFT, padx=(0, 4))
+        fila3 = tk.Frame(filtros_box, bg=BG_APP)
+        fila3.pack(fill=tk.X)
+
+        ttk.Label(fila3, text="Orden:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_orden_fecha = tk.StringVar(value="Más nuevo → Más antiguo")
         combo_orden = ttk.Combobox(
-            fila2,
+            fila3,
             textvariable=self.var_orden_fecha,
             values=["Más nuevo → Más antiguo", "Más antiguo → Más nuevo"],
             state="readonly",
@@ -910,13 +1018,13 @@ class AppRegistro:
         combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Button(
-            fila2, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros
+            fila3, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros
         ).pack(side=tk.RIGHT)
 
-        fila3 = tk.Frame(right_outer, bg=BG_CARD)
-        fila3.pack(fill=tk.X, pady=(0, 6))
+        fila_res = tk.Frame(right_outer, bg=BG_CARD)
+        fila_res.pack(fill=tk.X, pady=(0, 6))
         self.lbl_contador = tk.Label(
-            fila3, text="Mostrando 0 de 0 registros", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")
+            fila_res, text="Mostrando 0 de 0 registros", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")
         )
         self.lbl_contador.pack(side=tk.LEFT)
 
@@ -943,6 +1051,7 @@ class AppRegistro:
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
     def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
+        self._valor_previo_edad_form = None
         self._aplicando_sugerencia = True
         try:
             for k, var in self.vars.items():
@@ -1001,6 +1110,8 @@ class AppRegistro:
 
     def _limpiar_todos_filtros(self) -> None:
         self.var_buscar.set("")
+        self.var_filtro_edad.set("")
+        self.var_filtro_id.set("Todos")
         self.var_filtro_ksf.set("Todos")
         self.var_filtro_rep.set("Todos")
         self.var_filtro_fotos.set("Todas")
@@ -1181,6 +1292,7 @@ class AppRegistro:
         pid = (reg.get("ID_Persona") or "").strip().upper()
         self.id_fijado = pid or None
         self.coincidencia_actual = reg
+        self._valor_previo_edad_form = None
 
         self._aplicando_sugerencia = True
         try:
@@ -1480,6 +1592,7 @@ class AppRegistro:
             self._sobrescribir_csv()
 
         self._ultimo_hash_backup = self._estado_actual_firma()
+        self._actualizar_valores_filtro_id()
         self._actualizar_etiqueta_id()
         self._refrescar_lista()
 
@@ -1519,6 +1632,8 @@ class AppRegistro:
     def _tiene_filtros_activos(self) -> bool:
         return bool(
             self.var_buscar.get().strip()
+            or self.var_filtro_edad.get().strip()
+            or self.var_filtro_id.get() != "Todos"
             or self.var_filtro_ksf.get() != "Todos"
             or self.var_filtro_rep.get() != "Todos"
             or self.var_filtro_fotos.get() != "Todas"
@@ -1527,11 +1642,26 @@ class AppRegistro:
             or self.var_fecha_hasta.get().strip()
         )
 
-    def _pasa_filtros(self, reg: dict[str, str]) -> bool:
+    def _pasa_filtros(self, reg: dict[str, str], conteo_por_id: dict[str, int]) -> bool:
         texto = self.var_buscar.get().strip().lower()
         if texto:
             combinado = " ".join(reg.get(c, "") for c in COLUMNAS).lower()
             if texto not in combinado:
+                return False
+
+        fecha_reg = parsear_fecha(reg.get("Fecha", ""))
+        edad_filtro = self.var_filtro_edad.get().strip()
+        if edad_filtro:
+            if not coincide_filtro_edad_o_anio(reg.get("Edad", ""), edad_filtro, fecha_reg):
+                return False
+
+        pid_actual = (reg.get("ID_Persona") or "").strip().upper()
+        id_filtro = self.var_filtro_id.get()
+        if id_filtro == "Solo repetidos (> 1 reg.)":
+            if not pid_actual or conteo_por_id.get(pid_actual, 1) <= 1:
+                return False
+        elif id_filtro and id_filtro != "Todos":
+            if pid_actual != id_filtro.strip().upper():
                 return False
 
         rep_filtro = self.var_filtro_rep.get()
@@ -1573,7 +1703,6 @@ class AppRegistro:
         if filtro in {"F", "FM", "FH"} and not (tiene_f and var_f == filtro):
             return False
 
-        fecha_reg = parsear_fecha(reg.get("Fecha", ""))
         desde_txt = self.var_fecha_desde.get().strip()
         hasta_txt = self.var_fecha_hasta.get().strip()
 
@@ -1603,7 +1732,7 @@ class AppRegistro:
 
         total_registros = len(self.registros)
         pares_filtrados: list[tuple[int, dict[str, str]]] = [
-            (idx, reg) for idx, reg in enumerate(self.registros) if self._pasa_filtros(reg)
+            (idx, reg) for idx, reg in enumerate(self.registros) if self._pasa_filtros(reg, conteo_por_id)
         ]
 
         if self._tiene_filtros_activos():
@@ -1702,7 +1831,7 @@ class AppRegistro:
             titulo = reg.get("Nombre", "")
             if reg.get("Ubicacion"):
                 titulo += f"  ·  {reg['Ubicacion']}"
-            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""), parsear_fecha(reg.get("Fecha", "")))
+            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""))
             if edad_txt:
                 titulo += f"  ·  {edad_txt}"
             if reg.get("Fecha"):
@@ -1924,6 +2053,19 @@ class AppRegistro:
             ("Dato", "Dato / notas"),
         ]
         vars_edit: dict[str, tk.StringVar] = {}
+        estado_edad_edit = {"previo": None}
+
+        def convertir_edad_edit(v_ed: tk.StringVar, v_fe: tk.StringVar | None):
+            actual = v_ed.get().strip()
+            if not actual:
+                self._mostrar_toast("Escribe una edad o un año (ej. 2001 o 21)", es_aviso=True)
+                return
+            f_ref = parsear_fecha(v_fe.get()) if v_fe is not None else None
+            conv, nuevo_prev = alternar_edad_o_anio_con_memoria(actual, estado_edad_edit["previo"], f_ref)
+            if conv == actual and nuevo_prev == estado_edad_edit["previo"]:
+                return
+            estado_edad_edit["previo"] = nuevo_prev
+            v_ed.set(conv)
 
         for idx, (clave, etiqueta) in enumerate(campos_editables, start=1):
             tk.Label(frame, text=f"{etiqueta}:", bg=BG_CARD, fg=TEXT_MUTED).grid(
@@ -1937,7 +2079,7 @@ class AppRegistro:
                     frame,
                     text="Edad ↔ Año",
                     style="Soft.TButton",
-                    command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): self._convertir_campo_edad_anio(v_ed, v_fe),
+                    command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): convertir_edad_edit(v_ed, v_fe),
                 ).grid(row=idx, column=2, padx=(6, 0), pady=4)
             elif clave == "Fecha":
                 ttk.Button(
@@ -2207,18 +2349,17 @@ class AppRegistro:
         edad_raw_ficha = reg.get("Edad", "")
         fecha_ref_ficha = parsear_fecha(reg.get("Fecha", ""))
         edad_mostrar_var = tk.StringVar(value=descripcion_detallada_edad_o_anio(edad_raw_ficha, fecha_ref_ficha))
-        edad_alternada_activo = {"flag": False}
+        estado_edad_ficha = {"actual": edad_raw_ficha, "previo": None}
 
         def alternar_vista_edad_ficha():
-            if not edad_raw_ficha:
+            if not estado_edad_ficha["actual"]:
                 return
-            if not edad_alternada_activo["flag"]:
-                conv = alternar_edad_o_anio_texto(edad_raw_ficha, fecha_ref_ficha)
-                edad_mostrar_var.set(descripcion_detallada_edad_o_anio(conv, fecha_ref_ficha))
-                edad_alternada_activo["flag"] = True
-            else:
-                edad_mostrar_var.set(descripcion_detallada_edad_o_anio(edad_raw_ficha, fecha_ref_ficha))
-                edad_alternada_activo["flag"] = False
+            conv, nuevo_prev = alternar_edad_o_anio_con_memoria(
+                estado_edad_ficha["actual"], estado_edad_ficha["previo"], fecha_ref_ficha
+            )
+            estado_edad_ficha["actual"] = conv
+            estado_edad_ficha["previo"] = nuevo_prev
+            edad_mostrar_var.set(descripcion_detallada_edad_o_anio(conv, fecha_ref_ficha))
 
         for row_idx, (clave, etiqueta) in enumerate(campos_ficha):
             valor = reg.get(clave, "") or "—"
@@ -2373,6 +2514,7 @@ class AppRegistro:
                 self._hacer_copia_seguridad(silenciosa=True)
                 self.registros.pop(indice)
                 self._sobrescribir_csv()
+                self._actualizar_valores_filtro_id()
                 self._refrescar_lista()
                 self._mostrar_toast("Registro eliminado (respaldo guardado)")
                 win.destroy()
