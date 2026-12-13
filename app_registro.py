@@ -91,6 +91,69 @@ def es_anio_nacimiento(num: int) -> bool:
     return 1900 <= num <= date.today().year
 
 
+def parsear_cumpleanos_o_nacimiento(valor: str) -> tuple[str, date | None, tuple[int, int] | None, int | None]:
+    """
+    Analiza el valor del campo Edad/Cumpleaños.
+    Devuelve:
+      - tipo: "fecha" | "mes_anio" | "anio" | "rango_anios" | "edad" | "otro"
+      - fecha_cumple: date si hay día, mes y año exactos
+      - mes_anio: (mes, anio) si hay mes y año
+      - anio: int si hay año único o rango de años
+    """
+    texto = (valor or "").strip()
+    if not texto:
+        return "otro", None, None, None
+
+    f_exacta = parsear_fecha(texto)
+    if f_exacta is not None and es_anio_nacimiento(f_exacta.year):
+        return "fecha", f_exacta, (f_exacta.month, f_exacta.year), f_exacta.year
+
+    m_ma = re.fullmatch(r"(\d{1,2})[-/.](\d{4})", texto)
+    if m_ma:
+        mes = int(m_ma.group(1))
+        anio = int(m_ma.group(2))
+        if 1 <= mes <= 12 and es_anio_nacimiento(anio):
+            return "mes_anio", None, (mes, anio), anio
+
+    m_am = re.fullmatch(r"(\d{4})[-/.](\d{1,2})", texto)
+    if m_am:
+        anio = int(m_am.group(1))
+        mes = int(m_am.group(2))
+        if 1 <= mes <= 12 and es_anio_nacimiento(anio):
+            return "mes_anio", None, (mes, anio), anio
+
+    if re.fullmatch(r"\d{4}", texto):
+        anio = int(texto)
+        if es_anio_nacimiento(anio):
+            return "anio", None, None, anio
+
+    if re.fullmatch(r"\d{4}[-–]\d{4}", texto):
+        a1, a2 = [int(x) for x in re.split(r"[-–]", texto)]
+        if es_anio_nacimiento(a1) and es_anio_nacimiento(a2):
+            return "rango_anios", None, None, max(a1, a2)
+
+    if re.fullmatch(r"\d{1,3}", texto):
+        return "edad", None, None, None
+
+    return "otro", None, None, None
+
+
+def edad_desde_fecha_cumple(f_cumple: date, fecha_ref: date | None = None) -> int:
+    ref = fecha_ref or date.today()
+    edad = ref.year - f_cumple.year
+    if (ref.month, ref.day) < (f_cumple.month, f_cumple.day):
+        edad -= 1
+    return max(0, edad)
+
+
+def edad_desde_mes_anio(mes: int, anio: int, fecha_ref: date | None = None) -> int:
+    ref = fecha_ref or date.today()
+    edad = ref.year - anio
+    if ref.month < mes:
+        edad -= 1
+    return max(0, edad)
+
+
 def edad_desde_anio(anio: int, fecha_ref: date | None = None) -> int:
     ref = fecha_ref or date.today()
     return max(0, ref.year - anio)
@@ -110,44 +173,59 @@ def alternar_edad_o_anio_con_memoria(
 ) -> tuple[str, str | None]:
     """
     Devuelve (nuevo_valor, nuevo_valor_previo_guardado).
-    Si se parte de un año exacto (ej. 2001) y se pasa a edad (25), guarda '2001'
-    para que al volver a pulsar regrese a '2001' y no a un rango '2000-2001'.
+    Soporta:
+      - Fecha exacta (17-03-2006 / 17/03/2006) -> edad exacta -> fecha exacta
+      - Mes y año (08-2006 / 08/2006) -> edad exacta -> mes y año
+      - Año (2006) -> edad -> año exacto
+      - Edad (22) -> rango de años probable -> edad original
     """
     limpio = (valor_actual or "").strip()
     previo = (valor_previo_guardado or "").strip() or None
 
-    if previo and re.fullmatch(r"\d{1,4}", previo):
-        m_prev = re.fullmatch(r"(\d{1,4})(?:\s*años?)?", limpio, re.IGNORECASE)
-        if m_prev and m_prev.group(1) != previo:
+    if previo:
+        m_prev = re.fullmatch(r"(\d{1,3})(?:\s*años?)?", limpio, re.IGNORECASE)
+        if m_prev and limpio != previo:
             return previo, None
 
-    if re.fullmatch(r"\d{4}-\d{4}", limpio):
-        return limpio, previo
+    tipo, f_cumple, mes_anio, anio = parsear_cumpleanos_o_nacimiento(limpio)
 
-    if not re.fullmatch(r"\d{1,4}", limpio):
-        return limpio, previo
+    if tipo == "fecha" and f_cumple is not None:
+        return str(edad_desde_fecha_cumple(f_cumple, fecha_ref)), limpio
 
-    num = int(limpio)
-    if es_anio_nacimiento(num):
-        return str(edad_desde_anio(num, fecha_ref)), str(num)
-    if 0 <= num <= 125:
-        anio_min, anio_max = rango_anios_desde_edad(num, fecha_ref)
-        return f"{anio_min}-{anio_max}", str(num)
+    if tipo == "mes_anio" and mes_anio is not None:
+        m_num, a_num = mes_anio
+        return str(edad_desde_mes_anio(m_num, a_num, fecha_ref)), limpio
+
+    if tipo == "anio" and anio is not None:
+        return str(edad_desde_anio(anio, fecha_ref)), limpio
+
+    if tipo == "edad":
+        edad_num = int(limpio)
+        if 0 <= edad_num <= 125:
+            anio_min, anio_max = rango_anios_desde_edad(edad_num, fecha_ref)
+            return f"{anio_min}-{anio_max}", limpio
+
     return limpio, previo
 
 
-def formatear_edad_o_anio_card(valor: str) -> str:
+def formatear_edad_o_anio_card(valor: str, fecha_ref: date | None = None) -> str:
     limpio = (valor or "").strip()
     if not limpio:
         return ""
-    if re.fullmatch(r"\d{4}", limpio):
-        num = int(limpio)
-        if es_anio_nacimiento(num):
-            return str(num)
-    if re.fullmatch(r"\d{1,3}", limpio):
-        return f"{limpio} años"
-    if re.fullmatch(r"\d{4}-\d{4}", limpio):
+    tipo, f_cumple, mes_anio, anio = parsear_cumpleanos_o_nacimiento(limpio)
+    if tipo == "fecha" and f_cumple is not None:
+        ed = edad_desde_fecha_cumple(f_cumple, fecha_ref)
+        return f"{f_cumple.strftime('%d/%m/%Y')} ({ed} años)"
+    if tipo == "mes_anio" and mes_anio is not None:
+        m_num, a_num = mes_anio
+        ed = edad_desde_mes_anio(m_num, a_num, fecha_ref)
+        return f"{m_num:02d}/{a_num} ({ed} años)"
+    if tipo == "anio" and anio is not None:
+        return str(anio)
+    if tipo == "rango_anios":
         return limpio.replace("-", "–")
+    if tipo == "edad":
+        return f"{limpio} años"
     return limpio
 
 
@@ -155,51 +233,64 @@ def descripcion_detallada_edad_o_anio(valor: str, fecha_ref: date | None = None)
     limpio = (valor or "").strip()
     if not limpio:
         return "—"
-    if re.fullmatch(r"\d{4}", limpio):
-        num = int(limpio)
-        if es_anio_nacimiento(num):
-            edad_est = edad_desde_anio(num, fecha_ref)
-            return f"Año {num} (unos {edad_est} años)"
-    if re.fullmatch(r"\d{1,3}", limpio):
+    tipo, f_cumple, mes_anio, anio = parsear_cumpleanos_o_nacimiento(limpio)
+    if tipo == "fecha" and f_cumple is not None:
+        ed = edad_desde_fecha_cumple(f_cumple, fecha_ref)
+        return f"Cumpleaños {f_cumple.strftime('%d/%m/%Y')} ({ed} años)"
+    if tipo == "mes_anio" and mes_anio is not None:
+        m_num, a_num = mes_anio
+        ed = edad_desde_mes_anio(m_num, a_num, fecha_ref)
+        return f"Nacimiento {m_num:02d}/{a_num} ({ed} años)"
+    if tipo == "anio" and anio is not None:
+        edad_est = edad_desde_anio(anio, fecha_ref)
+        return f"Año {anio} (unos {edad_est} años)"
+    if tipo == "edad":
         edad_num = int(limpio)
         anio_min, anio_max = rango_anios_desde_edad(edad_num, fecha_ref)
         return f"{edad_num} años (posible nacimiento {anio_min}–{anio_max})"
-    if re.fullmatch(r"\d{4}-\d{4}", limpio):
+    if tipo == "rango_anios":
         return f"Posible nacimiento {limpio.replace('-', '–')}"
     return limpio
 
 
 def coincide_filtro_edad_o_anio(valor_registro: str, filtro_raw: str, fecha_ref: date | None = None) -> bool:
-    filtro = re.sub(r"\s+", "", (filtro_raw or "").strip())
-    if not filtro:
+    filtro_txt = (filtro_raw or "").strip()
+    if not filtro_txt:
         return True
     valor = (valor_registro or "").strip()
     if not valor:
         return False
 
-    # Construir conjuntos de años posibles y edades posibles del registro
+    filtro_compacto = re.sub(r"\s+", "", filtro_txt)
+    if filtro_compacto.lower() in valor.lower():
+        return True
+
     anios_reg: set[int] = set()
     edades_reg: set[int] = set()
 
-    if re.fullmatch(r"\d{4}", valor):
-        num = int(valor)
-        if es_anio_nacimiento(num):
-            anios_reg.add(num)
-            edades_reg.add(edad_desde_anio(num, fecha_ref))
-    elif re.fullmatch(r"\d{4}[-–]\d{4}", valor):
+    tipo, f_cumple, mes_anio, anio = parsear_cumpleanos_o_nacimiento(valor)
+    if tipo == "fecha" and f_cumple is not None:
+        anios_reg.add(f_cumple.year)
+        edades_reg.add(edad_desde_fecha_cumple(f_cumple, fecha_ref))
+    elif tipo == "mes_anio" and mes_anio is not None:
+        m_num, a_num = mes_anio
+        anios_reg.add(a_num)
+        edades_reg.add(edad_desde_mes_anio(m_num, a_num, fecha_ref))
+    elif tipo == "anio" and anio is not None:
+        anios_reg.add(anio)
+        edades_reg.add(edad_desde_anio(anio, fecha_ref))
+    elif tipo == "rango_anios" and re.fullmatch(r"\d{4}[-–]\d{4}", valor):
         a1, a2 = [int(x) for x in re.split(r"[-–]", valor)]
-        lo, hi = min(a1, a2), max(a1, a2)
-        for a in range(lo, hi + 1):
+        for a in range(min(a1, a2), max(a1, a2) + 1):
             anios_reg.add(a)
             edades_reg.add(edad_desde_anio(a, fecha_ref))
-    elif re.fullmatch(r"\d{1,3}", valor):
+    elif tipo == "edad":
         ed = int(valor)
         edades_reg.add(ed)
         a_min, a_max = rango_anios_desde_edad(ed, fecha_ref)
         anios_reg.update({a_min, a_max})
 
-    # Comprobar si el filtro es un rango (ej. 2000-2006, 2000–2006, 18-25)
-    m_rango = re.fullmatch(r"(\d{1,4})[-–](\d{1,4})", filtro)
+    m_rango = re.fullmatch(r"(\d{1,4})[-–](\d{1,4})", filtro_compacto)
     if m_rango:
         n1, n2 = int(m_rango.group(1)), int(m_rango.group(2))
         lo, hi = min(n1, n2), max(n1, n2)
@@ -207,14 +298,13 @@ def coincide_filtro_edad_o_anio(valor_registro: str, filtro_raw: str, fecha_ref:
             return any(lo <= a <= hi for a in anios_reg)
         return any(lo <= e <= hi for e in edades_reg)
 
-    # Filtro de número único: año de 4 dígitos o edad
-    if re.fullmatch(r"\d{1,4}", filtro):
-        num_f = int(filtro)
+    if re.fullmatch(r"\d{1,4}", filtro_compacto):
+        num_f = int(filtro_compacto)
         if es_anio_nacimiento(num_f):
             return num_f in anios_reg
         return num_f in edades_reg
 
-    return filtro.lower() in valor.lower()
+    return False
 
 
 def construir_ksf_texto(tiene_k: bool, tiene_s: bool, var_s: str, tiene_f: bool, var_f: str) -> str:
@@ -506,14 +596,14 @@ class AppRegistro:
         var_edad = self.vars["Edad"]
         actual = var_edad.get().strip()
         if not actual:
-            self._mostrar_toast("Escribe una edad o un año (ej. 2001 o 21)", es_aviso=True)
+            self._mostrar_toast("Escribe edad, año, MM-YYYY o DD-MM-YYYY", es_aviso=True)
             return
         fecha_ref = parsear_fecha(self.vars["Fecha"].get())
         convertido, nuevo_previo = alternar_edad_o_anio_con_memoria(
             actual, self._valor_previo_edad_form, fecha_ref
         )
         if convertido == actual and nuevo_previo == self._valor_previo_edad_form:
-            self._mostrar_toast("Usa un número de edad o un año de 4 dígitos (ej. 2001)", es_aviso=True)
+            self._mostrar_toast("Formato no reconocido (ej. 22, 2006, 08-2006 o 17-03-2006)", es_aviso=True)
             return
         self._valor_previo_edad_form = nuevo_previo
         var_edad.set(convertido)
@@ -692,7 +782,7 @@ class AppRegistro:
         campos_texto = [
             ("Nombre", "Nombre"),
             ("Ubicacion", "Ubicación (de dónde es)"),
-            ("Edad", "Edad o año (ej. 2006)"),
+            ("Edad", "Edad / año / cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto (tel, @insta...)"),
@@ -760,7 +850,7 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        # Edad/Año está en índice 2 -> fila 4
+        # Edad/Año/Cumple está en índice 2 -> fila 4
         fila_edad = 4
         ttk.Button(
             left_outer,
@@ -1338,20 +1428,22 @@ class AppRegistro:
         avisos: list[str] = []
 
         if edad_limpia:
-            if re.fullmatch(r"\d{4}", edad_limpia):
-                anio_num = int(edad_limpia)
-                if not es_anio_nacimiento(anio_num):
-                    avisos.append(f"Año '{edad_limpia}' fuera de rango")
-            elif re.fullmatch(r"\d{4}-\d{4}", edad_limpia):
-                a1_str, a2_str = edad_limpia.split("-")
-                if not (es_anio_nacimiento(int(a1_str)) and es_anio_nacimiento(int(a2_str))):
-                    avisos.append(f"Rango de años '{edad_limpia}' fuera de rango")
-            elif re.fullmatch(r"\d{1,3}", edad_limpia):
+            tipo, _f_c, mes_anio, anio = parsear_cumpleanos_o_nacimiento(edad_limpia)
+            if tipo == "fecha":
+                pass
+            elif tipo == "mes_anio" and mes_anio is not None:
+                m_num, a_num = mes_anio
+                edad_limpia = f"{m_num:02d}-{a_num}"
+            elif tipo == "anio" and anio is not None:
+                edad_limpia = str(anio)
+            elif tipo == "rango_anios":
+                edad_limpia = edad_limpia.replace("–", "-")
+            elif tipo == "edad":
                 num_edad = int(edad_limpia)
                 if not (0 < num_edad <= 120):
                     avisos.append(f"Edad '{edad_limpia}' fuera de rango habitual")
             else:
-                avisos.append(f"Edad/año '{edad_limpia}' sin formato numérico")
+                avisos.append(f"Edad/cumple '{edad_limpia}' con formato no estándar")
 
         fecha_normalizada = fecha_limpia
         if fecha_limpia:
@@ -1831,7 +1923,7 @@ class AppRegistro:
             titulo = reg.get("Nombre", "")
             if reg.get("Ubicacion"):
                 titulo += f"  ·  {reg['Ubicacion']}"
-            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""))
+            edad_txt = formatear_edad_o_anio_card(reg.get("Edad", ""), parsear_fecha(reg.get("Fecha", "")))
             if edad_txt:
                 titulo += f"  ·  {edad_txt}"
             if reg.get("Fecha"):
@@ -2046,7 +2138,7 @@ class AppRegistro:
 
         campos_editables = [
             ("Ubicacion", "Ubicación (de dónde es)"),
-            ("Edad", "Edad o año (ej. 2006)"),
+            ("Edad", "Edad / año / cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto"),
@@ -2058,7 +2150,7 @@ class AppRegistro:
         def convertir_edad_edit(v_ed: tk.StringVar, v_fe: tk.StringVar | None):
             actual = v_ed.get().strip()
             if not actual:
-                self._mostrar_toast("Escribe una edad o un año (ej. 2001 o 21)", es_aviso=True)
+                self._mostrar_toast("Escribe edad, año, MM-YYYY o DD-MM-YYYY", es_aviso=True)
                 return
             f_ref = parsear_fecha(v_fe.get()) if v_fe is not None else None
             conv, nuevo_prev = alternar_edad_o_anio_con_memoria(actual, estado_edad_edit["previo"], f_ref)
@@ -2189,7 +2281,7 @@ class AppRegistro:
                     if messagebox.askyesno(
                         "Sincronizar ficha",
                         f"{pid_actual} tiene {len(otras)} entrada(s) más.\n"
-                        f"¿Quieres actualizar también Ubicación, Edad/año y Contacto en ellas?",
+                        f"¿Quieres actualizar también Ubicación, Edad/cumple y Contacto en ellas?",
                         parent=win_edit,
                     ):
                         for r_otra in otras:
@@ -2336,7 +2428,7 @@ class AppRegistro:
             ("ID_Persona", "ID_Persona"),
             ("Nombre", "Nombre"),
             ("Ubicacion", "Ubicación"),
-            ("Edad", "Edad / Año"),
+            ("Edad", "Edad / Cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
             ("Contacto", "Contacto"),
@@ -2359,7 +2451,13 @@ class AppRegistro:
             )
             estado_edad_ficha["actual"] = conv
             estado_edad_ficha["previo"] = nuevo_prev
-            edad_mostrar_var.set(descripcion_detallada_edad_o_anio(conv, fecha_ref_ficha))
+            if re.fullmatch(r"\d{1,3}", conv):
+                edad_mostrar_var.set(f"{conv} años")
+            else:
+                edad_mostrar_var.set(descripcion_detallada_edad_o_anio(conv, fecha_ref_ficha))
+
+        tipo_edad_ficha, _fc, _ma, _an = parsear_cumpleanos_o_nacimiento(edad_raw_ficha)
+        puede_alternar_ficha = tipo_edad_ficha in {"fecha", "mes_anio", "anio", "edad"}
 
         for row_idx, (clave, etiqueta) in enumerate(campos_ficha):
             valor = reg.get(clave, "") or "—"
@@ -2372,7 +2470,7 @@ class AppRegistro:
                 tk.Label(top, textvariable=edad_mostrar_var, bg=BG_CARD, fg=TEXT_MAIN, wraplength=540, justify=tk.LEFT).grid(
                     row=row_idx, column=1, sticky=tk.W, pady=2
                 )
-                if re.fullmatch(r"\d{1,4}", edad_raw_ficha.strip()):
+                if puede_alternar_ficha:
                     ttk.Button(
                         top,
                         text="Ver edad / año",
