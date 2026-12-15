@@ -547,6 +547,7 @@ class AppRegistro:
         self._archivos_temporales: list[Path] = []
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._refs_preview_form: list[ImageTk.PhotoImage | tk.PhotoImage] = []
+        self._canvases_desplazables: list[tuple[tk.Misc, tk.Canvas]] = []
         self.coincidencia_actual: dict[str, str] | None = None
         self.candidatos_sugeridos: list[dict[str, str]] = []
         self.id_fijado: str | None = None
@@ -1652,11 +1653,9 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # Scroll aislado: solo desplaza la lista principal si el cursor está sobre ella y no hay ventana secundaria encima
-        self.canvas.bind("<Enter>", lambda _e: self.canvas.bind("<MouseWheel>", self._on_mousewheel))
-        self.canvas.bind("<Leave>", lambda _e: self.canvas.unbind("<MouseWheel>"))
-        self.lista_inner.bind("<Enter>", lambda _e: self.canvas.bind("<MouseWheel>", self._on_mousewheel))
-        self.lista_inner.bind("<Leave>", lambda _e: self.canvas.unbind("<MouseWheel>"))
+        # Registro centralizado de canvases desplazables por ventana
+        self._canvases_desplazables = [(self.root, self.canvas)]
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel_global, add="+")
         self._ultimos_pares_filtrados: list[tuple[int, dict[str, str]]] = []
 
     def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
@@ -1932,16 +1931,18 @@ class AppRegistro:
         self._actualizar_etiqueta_id()
         self._mostrar_toast(f"Rellenado desde {pid or reg.get('Nombre', '')}")
 
-    def _on_mousewheel(self, event: tk.Event) -> str:
-        if not self.canvas.winfo_exists():
-            return "break"
+    def _on_mousewheel_global(self, event: tk.Event) -> str | None:
         try:
-            if event.widget.winfo_toplevel() is not self.root:
-                return "break"
+            top_actual = event.widget.winfo_toplevel()
         except tk.TclError:
-            return "break"
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-        return "break"
+            return None
+
+        for top_ref, canvas_ref in reversed(self._canvases_desplazables):
+            if top_ref is top_actual and top_ref.winfo_exists() and canvas_ref.winfo_exists():
+                canvas_ref.yview_scroll(int(-1 * (event.delta / 120)), "units")
+                return "break"
+
+        return None
 
     def _obtener_ksf_texto(self) -> str:
         return construir_ksf_texto(
@@ -2965,19 +2966,14 @@ class AppRegistro:
         ficha_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         ficha_sb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        def _scroll_ficha(event: tk.Event) -> str:
-            if not ficha_canvas.winfo_exists() or not win.winfo_exists():
-                return "break"
-            try:
-                if event.widget.winfo_toplevel() is not win:
-                    return "break"
-            except tk.TclError:
-                return "break"
-            ficha_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-            return "break"
+        entrada_scroll = (win, ficha_canvas)
+        self._canvases_desplazables.append(entrada_scroll)
 
-        win.bind_all("<MouseWheel>", _scroll_ficha, add="+")
-        win.bind("<Destroy>", lambda _e: win.unbind_all("<MouseWheel>"))
+        def _al_cerrar_ficha(_e=None) -> None:
+            if entrada_scroll in self._canvases_desplazables:
+                self._canvases_desplazables.remove(entrada_scroll)
+
+        win.bind("<Destroy>", _al_cerrar_ficha)
 
         entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
         if len(entradas_mismo_id) > 1:
