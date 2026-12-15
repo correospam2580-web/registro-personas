@@ -33,6 +33,7 @@ COLUMNAS = [
     "Edad",
     "Fecha",
     "Lugar",
+    "Mapa",
     "Contacto",
     "Dato",
     "Valoracion",
@@ -59,6 +60,17 @@ WARN_FG = "#8A5A00"
 
 def normalizar_texto(texto: str) -> str:
     return re.sub(r"\s+", " ", (texto or "").strip().lower())
+
+
+def normalizar_url_mapa(valor: str) -> str:
+    txt = (valor or "").strip()
+    if not txt:
+        return ""
+    if txt.startswith(("http://", "https://")):
+        return txt
+    if txt.startswith(("www.", "maps.google.", "goo.gl/maps", "maps.app.goo.gl")):
+        return f"https://{txt}"
+    return txt
 
 
 def parsear_fecha(valor: str) -> date | None:
@@ -601,6 +613,20 @@ class AppRegistro:
         else:
             self._mostrar_toast(f"Cambiado: {actual} → {convertido}")
 
+    def _abrir_enlace_mapa(self, raw_url: str, padre: tk.Misc | None = None) -> None:
+        url = normalizar_url_mapa(raw_url)
+        if not url:
+            self._mostrar_toast("No hay enlace de mapa introducido", es_aviso=True)
+            return
+        if not url.startswith(("http://", "https://")):
+            messagebox.showwarning(
+                "Enlace no válido",
+                "Introduce un enlace completo (por ejemplo, de Google Maps) empezando por http:// o https://.",
+                parent=padre or self.root,
+            )
+            return
+        webbrowser.open(url)
+
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
         if "clam" in style.theme_names():
@@ -774,6 +800,7 @@ class AppRegistro:
             ("Edad", "Edad / año / cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
+            ("Mapa", "Enlace mapa (Google Maps)"),
             ("Contacto", "Contacto (tel, @insta...)"),
             ("Dato", "Dato / notas"),
         ]
@@ -839,31 +866,37 @@ class AppRegistro:
                 entry.bind("<Down>", self._enfocar_sugerencias)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        # Edad/Año/Cumple está en índice 2 -> fila 4
-        fila_edad = 4
+        # Edad/Año/Cumple -> fila 4
         ttk.Button(
             left_outer,
             text="Edad ↔ Año",
             style="Soft.TButton",
             command=self._convertir_campo_edad_anio_form,
-        ).grid(row=fila_edad, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
+        ).grid(row=4, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
-        # Fecha está en el índice 3 de campos_texto -> fila 5
-        fila_fecha = 5
+        # Fecha -> fila 5
         ttk.Button(
             left_outer,
             text="Hoy",
             style="Soft.TButton",
             width=4,
             command=lambda: self.vars["Fecha"].set(formatear_fecha_visible()),
-        ).grid(row=fila_fecha, column=2, padx=(4, 0), pady=(0, 6))
+        ).grid(row=5, column=2, padx=(4, 0), pady=(0, 6))
 
         ttk.Button(
             left_outer,
             text="Calendario",
             style="Soft.TButton",
             command=lambda: SelectorCalendario(left_outer, self.vars["Fecha"]),
-        ).grid(row=fila_fecha, column=3, padx=(4, 0), pady=(0, 6))
+        ).grid(row=5, column=3, padx=(4, 0), pady=(0, 6))
+
+        # Enlace mapa -> fila 7
+        ttk.Button(
+            left_outer,
+            text="Abrir",
+            style="Soft.TButton",
+            command=lambda: self._abrir_enlace_mapa(self.vars["Mapa"].get(), left_outer),
+        ).grid(row=7, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
         fila_extra_1 = len(campos_texto) + 2
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
@@ -1617,6 +1650,7 @@ class AppRegistro:
             "Edad": edad_limpia,
             "Fecha": fecha_limpia,
             "Lugar": self.vars["Lugar"].get().strip(),
+            "Mapa": normalizar_url_mapa(self.vars["Mapa"].get()),
             "Contacto": self.vars["Contacto"].get().strip(),
             "Dato": self.vars["Dato"].get().strip(),
             "Valoracion": self.var_valoracion.get().strip(),
@@ -1963,9 +1997,13 @@ class AppRegistro:
                 )
                 badge_ksf.pack(side=tk.LEFT, padx=(6, 0))
 
+            url_mapa_card = normalizar_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
+            tiene_mapa = url_mapa_card.startswith(("http://", "https://"))
+
             sublinea = "  |  ".join(
                 parte for parte in [
                     f"Quedada: {reg['Lugar']}" if reg.get("Lugar") else "",
+                    "Mapa guardado" if tiene_mapa else "",
                     reg.get("Contacto", ""),
                     reg.get("Dato", ""),
                 ]
@@ -2108,7 +2146,7 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("560x530")
+        win_edit.geometry("580x570")
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
         win_edit.grab_set()
@@ -2130,6 +2168,7 @@ class AppRegistro:
             ("Edad", "Edad / año / cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
+            ("Mapa", "Enlace mapa (Google Maps)"),
             ("Contacto", "Contacto"),
             ("Dato", "Dato / notas"),
         ]
@@ -2168,6 +2207,13 @@ class AppRegistro:
                     text="Calendario",
                     style="Soft.TButton",
                     command=lambda v=var: SelectorCalendario(win_edit, v),
+                ).grid(row=idx, column=2, padx=(6, 0), pady=4)
+            elif clave == "Mapa":
+                ttk.Button(
+                    frame,
+                    text="Abrir",
+                    style="Soft.TButton",
+                    command=lambda v=var: self._abrir_enlace_mapa(v.get(), win_edit),
                 ).grid(row=idx, column=2, padx=(6, 0), pady=4)
 
         fila_val = len(campos_editables) + 1
@@ -2243,6 +2289,7 @@ class AppRegistro:
             reg["Ubicacion"] = vars_edit["Ubicacion"].get().strip()
             reg["Edad"] = edad_limpia
             reg["Fecha"] = fecha_limpia
+            reg["Mapa"] = normalizar_url_mapa(vars_edit["Mapa"].get())
             for clave in ("Lugar", "Contacto", "Dato"):
                 reg[clave] = vars_edit[clave].get().strip()
             reg["Valoracion"] = var_val_edit.get().strip()
@@ -2355,7 +2402,7 @@ class AppRegistro:
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
-        win.geometry("820x740")
+        win.geometry("820x760")
         win.configure(bg=BG_APP)
         win.bind("<Escape>", lambda _e: win.destroy())
 
@@ -2420,6 +2467,7 @@ class AppRegistro:
             ("Edad", "Edad / Cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
+            ("Mapa", "Enlace mapa"),
             ("Contacto", "Contacto"),
             ("Dato", "Dato"),
             ("Valoracion", "Valoración (1-10)"),
@@ -2471,12 +2519,15 @@ class AppRegistro:
                     row=row_idx, column=1, sticky=tk.W, pady=2
                 )
 
-        lugar_val = reg.get("Lugar", "").strip()
-        if lugar_val.startswith(("http://", "https://")):
+        url_mapa_ficha = normalizar_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
+        if url_mapa_ficha.startswith(("http://", "https://")):
+            fila_boton_mapa = 6 if reg.get("Mapa") else 5
             ttk.Button(
-                top, text="Abrir mapa", style="Soft.TButton",
-                command=lambda u=lugar_val: webbrowser.open(u)
-            ).grid(row=5, column=2, padx=10)
+                top,
+                text="Abrir mapa",
+                style="Soft.TButton",
+                command=lambda u=url_mapa_ficha, parent=win: self._abrir_enlace_mapa(u, parent),
+            ).grid(row=fila_boton_mapa, column=2, padx=10)
 
         gal_frame = tk.Frame(
             win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
