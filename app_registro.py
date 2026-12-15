@@ -548,6 +548,7 @@ class AppRegistro:
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._refs_preview_form: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._canvases_desplazables: list[tuple[tk.Misc, tk.Canvas]] = []
+        self._lugares_previos_cache: list[tuple[str, str]] = []
         self.coincidencia_actual: dict[str, str] | None = None
         self.candidatos_sugeridos: list[dict[str, str]] = []
         self.id_fijado: str | None = None
@@ -667,6 +668,49 @@ class AppRegistro:
         if n_ent > 1:
             partes.append(f"{n_ent} reg.")
         return "  ·  ".join(p for p in partes if p)
+
+    def _obtener_lugares_previos(self) -> list[tuple[str, str]]:
+        lugares_map: dict[str, dict[str, str]] = {}
+
+        for reg in reversed(self.registros):
+            lugar_raw = (reg.get("Lugar") or "").strip()
+            if not lugar_raw:
+                continue
+            clave = normalizar_texto(lugar_raw)
+            mapa_raw = (reg.get("Mapa") or "").strip()
+
+            if clave not in lugares_map:
+                lugares_map[clave] = {"lugar": lugar_raw, "mapa": mapa_raw}
+            elif not lugares_map[clave]["mapa"] and mapa_raw:
+                lugares_map[clave]["mapa"] = mapa_raw
+
+        ordenados = sorted(lugares_map.values(), key=lambda item: item["lugar"].lower())
+        return [(item["lugar"], item["mapa"]) for item in ordenados]
+
+    def _refrescar_combo_lugares(self) -> None:
+        if not hasattr(self, "combo_lugares_previos"):
+            return
+        self._lugares_previos_cache = self._obtener_lugares_previos()
+        opciones = [
+            f"{lugar}  📍" if mapa else lugar
+            for lugar, mapa in self._lugares_previos_cache
+        ]
+        self.combo_lugares_previos["values"] = opciones
+        self.var_lugar_previo.set("")
+
+    def _al_elegir_lugar_previo(self, _event=None) -> None:
+        idx = self.combo_lugares_previos.current()
+        if idx < 0 or idx >= len(self._lugares_previos_cache):
+            return
+        lugar_sel, mapa_sel = self._lugares_previos_cache[idx]
+        self.vars["Lugar"].set(lugar_sel)
+        if mapa_sel:
+            self.vars["Mapa"].set(mapa_sel)
+            self._actualizar_aspecto_boton_mapa()
+            self._mostrar_toast(f"Lugar '{lugar_sel}' y su mapa vinculados")
+        else:
+            self._actualizar_aspecto_boton_mapa()
+            self._mostrar_toast(f"Lugar '{lugar_sel}' aplicado (sin mapa previo)")
 
     def _convertir_campo_edad_anio_form(self) -> None:
         var_edad = self.vars["Edad"]
@@ -1323,7 +1367,7 @@ class AppRegistro:
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
         for idx, (clave, etiqueta) in enumerate(campos_texto):
-            fila = 1 if idx == 0 else (idx + 2)
+            fila = 1 if idx == 0 else (idx + 2 if idx <= 4 else idx + 3)
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
             ).grid(row=fila, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8))
@@ -1379,7 +1423,23 @@ class AppRegistro:
         )
         self.btn_mapa_form.grid(row=6, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
-        fila_extra_1 = len(campos_texto) + 2
+        # Selector rápido de lugares ya usados -> fila 7
+        self.var_lugar_previo = tk.StringVar(value="")
+        tk.Label(
+            left_outer, text="Lugar ya usado", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
+        ).grid(row=7, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8))
+
+        self.combo_lugares_previos = ttk.Combobox(
+            left_outer,
+            textvariable=self.var_lugar_previo,
+            values=[],
+            state="readonly",
+            width=26,
+        )
+        self.combo_lugares_previos.grid(row=7, column=1, columnspan=3, sticky=tk.EW, pady=(0, 6))
+        self.combo_lugares_previos.bind("<<ComboboxSelected>>", self._al_elegir_lugar_previo)
+
+        fila_extra_1 = len(campos_texto) + 3
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
             row=fila_extra_1, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8)
         )
@@ -1667,6 +1727,8 @@ class AppRegistro:
                     var.set(formatear_fecha_visible())
                 else:
                     var.set("")
+            if hasattr(self, "var_lugar_previo"):
+                self.var_lugar_previo.set("")
             self.var_valoracion.set("")
             self.var_repetirias.set("")
             self.var_k.set(False)
@@ -2217,6 +2279,7 @@ class AppRegistro:
 
         self._ultimo_hash_backup = self._estado_actual_firma()
         self._actualizar_valores_filtro_id()
+        self._refrescar_combo_lugares()
         self._actualizar_etiqueta_id()
         self._refrescar_lista()
 
@@ -2850,6 +2913,7 @@ class AppRegistro:
                             sincronizadas += 1
 
             self._sobrescribir_csv()
+            self._refrescar_combo_lugares()
             self._refrescar_lista()
             msg = "Cambios guardados"
             if sincronizadas:
@@ -3219,6 +3283,7 @@ class AppRegistro:
                 self.registros.pop(indice)
                 self._sobrescribir_csv()
                 self._actualizar_valores_filtro_id()
+                self._refrescar_combo_lugares()
                 self._refrescar_lista()
                 self._mostrar_toast("Registro eliminado (respaldo guardado)")
                 win.destroy()
