@@ -553,8 +553,8 @@ class AppRegistro:
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._refs_preview_form: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._canvases_desplazables: list[tuple[tk.Misc, tk.Canvas]] = []
-        self._lugares_previos_cache: list[tuple[str, str, str]] = []
-        self.combo_lugar_form: ttk.Combobox | None = None
+        self.candidatos_lugar_form: list[dict[str, str]] = []
+        self.entry_lugar_form: ttk.Entry | None = None
         self.coincidencia_actual: dict[str, str] | None = None
         self.candidatos_sugeridos: list[dict[str, str]] = []
         self.id_fijado: str | None = None
@@ -675,82 +675,151 @@ class AppRegistro:
             partes.append(f"{n_ent} reg.")
         return "  ·  ".join(p for p in partes if p)
 
-    def _obtener_lugares_previos(self) -> list[tuple[str, str, str]]:
-        lugares_map: dict[str, dict[str, str]] = {}
+    def _buscar_sugerencias_lugar(self, texto: str, limite: int = 8) -> list[dict[str, str]]:
+        q = normalizar_texto(limpiar_etiqueta_lugar(texto))
+        if not q:
+            return []
+
+        tokens = [t for t in q.split(" ") if t]
+        agrupado: dict[tuple[str, str, str, str], dict[str, object]] = {}
 
         for reg in reversed(self.registros):
             lugar_raw = limpiar_etiqueta_lugar(reg.get("Lugar") or "")
             if not lugar_raw:
                 continue
-            clave = normalizar_texto(lugar_raw)
+
+            nom_raw = (reg.get("Nombre") or "").strip()
+            ubi_raw = (reg.get("Ubicacion") or "").strip()
+            pid_raw = (reg.get("ID_Persona") or "").strip().upper()
             mapa_raw = (reg.get("Mapa") or "").strip()
             notas_raw = (reg.get("Notas_Ubicacion") or "").strip()
 
-            if clave not in lugares_map:
-                lugares_map[clave] = {"lugar": lugar_raw, "mapa": mapa_raw, "notas": notas_raw}
+            lugar_norm = normalizar_texto(lugar_raw)
+            combinado = normalizar_texto(f"{lugar_raw} {nom_raw} {ubi_raw} {notas_raw} {pid_raw}")
+
+            if q not in combinado and not all(tok in combinado for tok in tokens):
+                continue
+
+            # Agrupamos por sitio + persona + mapa/notas para distinguir ej. Aeropuerto de José vs Aeropuerto de Juan (China)
+            clave_sitio = (
+                lugar_norm,
+                pid_raw or normalizar_texto(nom_raw),
+                normalizar_texto(mapa_raw),
+                normalizar_texto(notas_raw),
+            )
+
+            if clave_sitio not in agrupado:
+                if lugar_norm == q:
+                    score = 100
+                elif lugar_norm.startswith(q):
+                    score = 75
+                elif q in lugar_norm:
+                    score = 55
+                else:
+                    score = 30
+
+                agrupado[clave_sitio] = {
+                    "lugar": lugar_raw,
+                    "mapa": mapa_raw,
+                    "notas": notas_raw,
+                    "nombre": nom_raw,
+                    "ubicacion": ubi_raw,
+                    "id_persona": pid_raw,
+                    "count": 1,
+                    "score": score,
+                }
             else:
-                if not lugares_map[clave]["mapa"] and mapa_raw:
-                    lugares_map[clave]["mapa"] = mapa_raw
-                if not lugares_map[clave]["notas"] and notas_raw:
-                    lugares_map[clave]["notas"] = notas_raw
+                agrupado[clave_sitio]["count"] = int(agrupado[clave_sitio]["count"]) + 1
 
-        ordenados = sorted(lugares_map.values(), key=lambda item: item["lugar"].lower())
-        return [(item["lugar"], item["mapa"], item["notas"]) for item in ordenados]
+        ordenados = sorted(
+            agrupado.values(),
+            key=lambda item: (
+                -int(item["score"]),
+                str(item["lugar"]).lower(),
+                str(item["nombre"]).lower(),
+            ),
+        )
 
-    def _buscar_lugar_previo(self, nombre_lugar: str) -> tuple[str, str, str] | None:
-        clave = normalizar_texto(limpiar_etiqueta_lugar(nombre_lugar))
-        if not clave:
-            return None
-        for lugar_s, mapa_s, notas_s in self._lugares_previos_cache:
-            if normalizar_texto(lugar_s) == clave:
-                return lugar_s, mapa_s, notas_s
+        resultado: list[dict[str, str]] = []
+        for item in ordenados[:limite]:
+            resultado.append(
+                {
+                    "lugar": str(item["lugar"]),
+                    "mapa": str(item["mapa"]),
+                    "notas": str(item["notas"]),
+                    "nombre": str(item["nombre"]),
+                    "ubicacion": str(item["ubicacion"]),
+                    "id_persona": str(item["id_persona"]),
+                    "count": str(item["count"]),
+                }
+            )
+        return resultado
+
+    def _formatear_linea_sugerencia_lugar(self, item: dict[str, str]) -> str:
+        lugar = item.get("lugar", "")
+        nom = item.get("nombre", "")
+        ubi = item.get("ubicacion", "")
+        pid = item.get("id_persona", "")
+        notas = item.get("notas", "")
+        mapa = item.get("mapa", "")
+        cant = int(item.get("count") or "1")
+
+        persona_txt = nom
+        if ubi:
+            persona_txt = f"{persona_txt} · {ubi}" if persona_txt else ubi
+        if pid:
+            persona_txt = f"{persona_txt} ({pid})" if persona_txt else f"({pid})"
+
+        cabecera = f"{lugar} — {persona_txt}" if persona_txt else lugar
+        partes = [cabecera]
+        if notas:
+            notas_corta = notas if len(notas) <= 34 else f"{notas[:31]}..."
+            partes.append(notas_corta)
+        if mapa or notas:
+            partes.append("📍")
+        if cant > 1:
+            partes.append(f"{cant} veces")
+        return "  ·  ".join(p for p in partes if p)
+
+    def _enfocar_sugerencias_lugar(self, _event=None):
+        if self.sugerencias_lugar_frame.winfo_ismapped() and self.listbox_sugerencias_lugar.size() > 0:
+            self.listbox_sugerencias_lugar.focus_set()
+            if not self.listbox_sugerencias_lugar.curselection():
+                self.listbox_sugerencias_lugar.selection_set(0)
+            return "break"
         return None
 
-    def _refrescar_combo_lugares(self) -> None:
-        self._lugares_previos_cache = self._obtener_lugares_previos()
-        if self.combo_lugar_form is not None:
-            opciones = [
-                f"{lugar}  📍" if (mapa or notas) else lugar
-                for lugar, mapa, notas in self._lugares_previos_cache
-            ]
-            self.combo_lugar_form["values"] = opciones
-
-    def _aplicar_datos_lugar_en_vars(
-        self,
-        nombre_lugar: str,
-        var_lugar: tk.StringVar,
-        var_mapa: tk.StringVar,
-        var_notas: tk.StringVar,
-        forzar_reemplazo: bool = False,
-    ) -> bool:
-        limpio = limpiar_etiqueta_lugar(nombre_lugar)
-        previo = self._buscar_lugar_previo(limpio)
-        if not previo:
-            return False
-
-        lugar_s, mapa_s, notas_s = previo
-        self._aplicando_sugerencia = True
-        try:
-            var_lugar.set(lugar_s)
-            if mapa_s and (forzar_reemplazo or not var_mapa.get().strip()):
-                var_mapa.set(mapa_s)
-            if notas_s and (forzar_reemplazo or not var_notas.get().strip()):
-                var_notas.set(notas_s)
-        finally:
-            self._aplicando_sugerencia = False
-        return bool(mapa_s or notas_s)
-
-    def _al_elegir_lugar_form(self, _event=None) -> None:
-        if self.combo_lugar_form is None:
+    def _al_escribir_lugar_form(self) -> None:
+        if self._aplicando_sugerencia:
             return
-        idx = self.combo_lugar_form.current()
-        if 0 <= idx < len(self._lugares_previos_cache):
-            lugar_s, mapa_s, notas_s = self._lugares_previos_cache[idx]
+
+        txt = self.vars["Lugar"].get()
+        sugerencias = self._buscar_sugerencias_lugar(txt)
+        self.candidatos_lugar_form = sugerencias
+
+        self.listbox_sugerencias_lugar.delete(0, tk.END)
+        if sugerencias:
+            for item in sugerencias:
+                self.listbox_sugerencias_lugar.insert(tk.END, self._formatear_linea_sugerencia_lugar(item))
+            self.listbox_sugerencias_lugar.selection_clear(0, tk.END)
+            self.listbox_sugerencias_lugar.selection_set(0)
+            self.sugerencias_lugar_frame.grid()
         else:
-            hallado = self._buscar_lugar_previo(self.vars["Lugar"].get())
-            if not hallado:
-                return
-            lugar_s, mapa_s, notas_s = hallado
+            self.sugerencias_lugar_frame.grid_remove()
+
+    def _seleccionar_sugerencia_lugar_activa(self) -> None:
+        sel = self.listbox_sugerencias_lugar.curselection()
+        idx = sel[0] if sel else 0
+        if 0 <= idx < len(self.candidatos_lugar_form):
+            self._aplicar_sugerencia_lugar(self.candidatos_lugar_form[idx])
+
+    def _aplicar_sugerencia_lugar(self, item: dict[str, str]) -> None:
+        if not item:
+            return
+        lugar_s = item.get("lugar", "")
+        mapa_s = item.get("mapa", "")
+        notas_s = item.get("notas", "")
+        nom_s = item.get("nombre", "")
 
         self._aplicando_sugerencia = True
         try:
@@ -762,31 +831,14 @@ class AppRegistro:
         finally:
             self._aplicando_sugerencia = False
 
+        self.sugerencias_lugar_frame.grid_remove()
         self._actualizar_aspecto_boton_mapa()
-        if mapa_s or notas_s:
-            self._mostrar_toast(f"'{lugar_s}' con mapa/notas vinculado")
 
-    def _al_escribir_lugar_form(self) -> None:
-        if self._aplicando_sugerencia:
-            return
-        actual = self.vars["Lugar"].get()
-        if actual.endswith("  📍"):
-            self._al_elegir_lugar_form()
-            return
-        if not self.vars["Mapa"].get().strip() and not self.vars["Notas_Ubicacion"].get().strip():
-            previo = self._buscar_lugar_previo(actual)
-            if previo:
-                _l_s, mapa_s, notas_s = previo
-                if mapa_s or notas_s:
-                    self._aplicando_sugerencia = True
-                    try:
-                        if mapa_s:
-                            self.vars["Mapa"].set(mapa_s)
-                        if notas_s:
-                            self.vars["Notas_Ubicacion"].set(notas_s)
-                    finally:
-                        self._aplicando_sugerencia = False
-                    self._actualizar_aspecto_boton_mapa()
+        extra_persona = f" ({nom_s})" if nom_s else ""
+        if mapa_s or notas_s:
+            self._mostrar_toast(f"Lugar '{lugar_s}'{extra_persona} + mapa/notas vinculados")
+        else:
+            self._mostrar_toast(f"Lugar '{lugar_s}'{extra_persona} seleccionado")
 
     def _convertir_campo_edad_anio_form(self) -> None:
         var_edad = self.vars["Edad"]
@@ -837,11 +889,12 @@ class AppRegistro:
         padre: tk.Misc,
         widget_boton: tk.Misc | None = None,
         var_notas: tk.StringVar | None = None,
+        var_lugar: tk.StringVar | None = None,
         al_guardar_callback=None,
     ) -> None:
         pop = tk.Toplevel(padre)
-        pop.title("Mapa, coordenadas y notas de ubicación")
-        ancho, alto = 470, 325
+        pop.title("Lugar, mapa, coordenadas y notas")
+        ancho, alto = 475, 385
         pop.resizable(False, False)
         pop.configure(bg=BG_CARD)
         pop.transient(padre.winfo_toplevel())
@@ -860,6 +913,7 @@ class AppRegistro:
             else normalizar_url_mapa(actual_raw)
         )
 
+        var_lugar_pop = tk.StringVar(value=limpiar_etiqueta_lugar(var_lugar.get()) if var_lugar is not None else "")
         var_url = tk.StringVar(value=url_inicial)
         var_coords = tk.StringVar(value=formatear_coordenadas(coords_iniciales))
         notas_iniciales = var_notas.get().strip() if var_notas is not None else ""
@@ -875,6 +929,17 @@ class AppRegistro:
                     var_coords.set(formatear_coordenadas(c_clip))
             except tk.TclError:
                 pass
+
+        tk.Label(
+            box,
+            text="Nombre del lugar (se sincroniza con la casilla Lugar):",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        entry_lugar_pop = ttk.Entry(box, textvariable=var_lugar_pop)
+        entry_lugar_pop.pack(fill=tk.X, pady=(0, 8))
 
         tk.Label(
             box,
@@ -952,7 +1017,10 @@ class AppRegistro:
         if notas_iniciales:
             txt_notas.insert("1.0", notas_iniciales)
 
-        entry_url.focus_set()
+        if not var_lugar_pop.get().strip():
+            entry_lugar_pop.focus_set()
+        else:
+            entry_url.focus_set()
 
         fila_acc = tk.Frame(box, bg=BG_CARD)
         fila_acc.pack(fill=tk.X, side=tk.BOTTOM)
@@ -978,6 +1046,18 @@ class AppRegistro:
                 return
             valor_final, tiene_mapa = componer_valor_mapa()
             notas_limpias = re.sub(r"\s*\n+\s*", " · ", txt_notas.get("1.0", tk.END).strip())
+            lugar_limpio = limpiar_etiqueta_lugar(var_lugar_pop.get())
+
+            if var_lugar is not None:
+                prev_flag = self._aplicando_sugerencia
+                self._aplicando_sugerencia = True
+                try:
+                    var_lugar.set(lugar_limpio)
+                finally:
+                    self._aplicando_sugerencia = prev_flag
+                if hasattr(self, "sugerencias_lugar_frame") and self.sugerencias_lugar_frame.winfo_exists():
+                    self.sugerencias_lugar_frame.grid_remove()
+
             var_mapa.set(valor_final)
             if var_notas is not None:
                 var_notas.set(notas_limpias)
@@ -985,7 +1065,7 @@ class AppRegistro:
                 al_guardar_callback()
             else:
                 self._actualizar_aspecto_boton_mapa()
-            if tiene_mapa or notas_limpias:
+            if tiene_mapa or notas_limpias or lugar_limpio:
                 self._mostrar_toast("Datos de ubicación guardados")
             else:
                 self._mostrar_toast("Datos de ubicación quitados")
@@ -999,7 +1079,7 @@ class AppRegistro:
                 al_guardar_callback()
             else:
                 self._actualizar_aspecto_boton_mapa()
-            self._mostrar_toast("Datos de ubicación quitados")
+            self._mostrar_toast("Mapa y notas quitados")
             pop.destroy()
 
         ttk.Button(fila_acc, text="Guardar", style="Accent.TButton", command=guardar_y_cerrar).pack(side=tk.LEFT)
@@ -1009,11 +1089,12 @@ class AppRegistro:
             style="Soft.TButton",
             command=lambda: self._abrir_enlace_mapa(var_url.get(), pop, var_coords.get()),
         ).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(fila_acc, text="Quitar", style="Soft.TButton", command=limpiar_y_cerrar).pack(
+        ttk.Button(fila_acc, text="Quitar mapa", style="Soft.TButton", command=limpiar_y_cerrar).pack(
             side=tk.LEFT, padx=(6, 0)
         )
         ttk.Button(fila_acc, text="Cancelar", style="Soft.TButton", command=pop.destroy).pack(side=tk.RIGHT)
 
+        entry_lugar_pop.bind("<Return>", lambda _e: guardar_y_cerrar())
         entry_url.bind("<Return>", lambda _e: guardar_y_cerrar())
         entry_coords.bind("<Return>", lambda _e: guardar_y_cerrar())
 
@@ -1489,8 +1570,60 @@ class AppRegistro:
         self.listbox_sugerencias.bind("<Return>", lambda _e: self._seleccionar_sugerencia_activa())
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        for idx, (clave, etiqueta) in enumerate(campos_texto):
-            fila = 1 if idx == 0 else (idx + 2 if idx <= 4 else idx + 2)
+        # Fila 7 reservada para sugerencias vivas de Lugar justo debajo del campo Lugar (fila 6)
+        self.sugerencias_lugar_frame = tk.Frame(
+            left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=6
+        )
+        self.sugerencias_lugar_frame.grid(row=7, column=1, columnspan=3, sticky=tk.EW, pady=(0, 6))
+        self.sugerencias_lugar_frame.grid_remove()
+
+        sug_lug_header = tk.Frame(self.sugerencias_lugar_frame, bg=ACCENT_SOFT)
+        sug_lug_header.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(
+            sug_lug_header,
+            text="Lugares previos coincidentes (clic o Enter para rellenar):",
+            bg=ACCENT_SOFT,
+            fg=ACCENT,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side=tk.LEFT)
+
+        btn_cerrar_lug = tk.Label(
+            sug_lug_header, text="Ocultar", bg=ACCENT_SOFT, fg=TEXT_MUTED, cursor="hand2", font=("Segoe UI", 8, "underline")
+        )
+        btn_cerrar_lug.pack(side=tk.RIGHT)
+        btn_cerrar_lug.bind("<Button-1>", lambda _e: self.sugerencias_lugar_frame.grid_remove())
+
+        self.listbox_sugerencias_lugar = tk.Listbox(
+            self.sugerencias_lugar_frame,
+            height=4,
+            bg="#FFFFFF",
+            fg=TEXT_MAIN,
+            selectbackground=ACCENT,
+            selectforeground="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground="#B6D6F6",
+            relief=tk.FLAT,
+            font=("Segoe UI", 9),
+            activestyle="none",
+        )
+        self.listbox_sugerencias_lugar.pack(fill=tk.X)
+        self.listbox_sugerencias_lugar.bind("<ButtonRelease-1>", lambda _e: self._seleccionar_sugerencia_lugar_activa())
+        self.listbox_sugerencias_lugar.bind("<Double-Button-1>", lambda _e: self._seleccionar_sugerencia_lugar_activa())
+        self.listbox_sugerencias_lugar.bind("<Return>", lambda _e: self._seleccionar_sugerencia_lugar_activa())
+        self.listbox_sugerencias_lugar.bind("<Escape>", lambda _e: self.sugerencias_lugar_frame.grid_remove())
+
+        filas_campos = {
+            "Nombre": 1,
+            "Ubicacion": 3,
+            "Edad": 4,
+            "Fecha": 5,
+            "Lugar": 6,
+            "Contacto": 8,
+            "Dato": 9,
+        }
+
+        for clave, etiqueta in campos_texto:
+            fila = filas_campos[clave]
             tk.Label(
                 left_outer, text=etiqueta, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
             ).grid(row=fila, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8))
@@ -1504,18 +1637,16 @@ class AppRegistro:
                 var.trace_add("write", lambda *_: self._al_escribir_lugar_form())
             self.vars[clave] = var
 
-            if clave == "Lugar":
-                cb_lugar = ttk.Combobox(left_outer, textvariable=var, values=[], width=24)
-                cb_lugar.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
-                cb_lugar.bind("<<ComboboxSelected>>", self._al_elegir_lugar_form)
-                self.combo_lugar_form = cb_lugar
-            else:
-                entry = ttk.Entry(left_outer, textvariable=var, width=26)
-                entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
-                if clave == "Nombre":
-                    self.entry_nombre = entry
-                    entry.bind("<Down>", self._enfocar_sugerencias)
-                    entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
+            entry = ttk.Entry(left_outer, textvariable=var, width=26)
+            entry.grid(row=fila, column=1, sticky=tk.EW, pady=(0, 6))
+            if clave == "Nombre":
+                self.entry_nombre = entry
+                entry.bind("<Down>", self._enfocar_sugerencias)
+                entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
+            elif clave == "Lugar":
+                self.entry_lugar_form = entry
+                entry.bind("<Down>", self._enfocar_sugerencias_lugar)
+                entry.bind("<Escape>", lambda _e: self.sugerencias_lugar_frame.grid_remove())
 
         # Edad/Año/Cumple -> fila 4
         ttk.Button(
@@ -1556,11 +1687,12 @@ class AppRegistro:
                 left_outer,
                 self.btn_mapa_form,
                 var_notas=self.vars["Notas_Ubicacion"],
+                var_lugar=self.vars["Lugar"],
             )
         )
         self.btn_mapa_form.grid(row=6, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
-        fila_extra_1 = len(campos_texto) + 2
+        fila_extra_1 = 10
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
             row=fila_extra_1, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8)
         )
@@ -1863,7 +1995,9 @@ class AppRegistro:
         self.forzar_nuevo_id = False
         self.coincidencia_actual = None
         self.candidatos_sugeridos = []
+        self.candidatos_lugar_form = []
         self.sugerencias_frame.grid_remove()
+        self.sugerencias_lugar_frame.grid_remove()
         self._limpiar_fotos_pendientes()
         self._actualizar_etiqueta_id()
         if enfocar_nombre and self.entry_nombre is not None:
@@ -1891,6 +2025,7 @@ class AppRegistro:
 
         self._actualizar_aspecto_boton_mapa()
         self.sugerencias_frame.grid_remove()
+        self.sugerencias_lugar_frame.grid_remove()
         self._actualizar_etiqueta_id()
 
         if win_detalle is not None and win_detalle.winfo_exists():
@@ -2399,7 +2534,6 @@ class AppRegistro:
 
         self._ultimo_hash_backup = self._estado_actual_firma()
         self._actualizar_valores_filtro_id()
-        self._refrescar_combo_lugares()
         self._actualizar_etiqueta_id()
         self._refrescar_lista()
 
@@ -2905,66 +3039,122 @@ class AppRegistro:
             tiene_m = bool(normalizar_url_mapa(raw_m) or extraer_coordenadas_texto(raw_m) or notas_m)
             btn_mapa_ed_ref[0].config(text="📍 Mapa ✓" if tiene_m else "📍 Mapa")
 
-        opciones_lugares_ed = [
-            f"{lug}  📍" if (mp or nt) else lug
-            for lug, mp, nt in self._lugares_previos_cache
-        ]
+        # Fila 5 reservada para sugerencias vivas de Lugar dentro de edición (debajo de fila 4)
+        sug_lug_ed_frame = tk.Frame(
+            frame, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=5
+        )
+        sug_lug_ed_frame.grid(row=5, column=1, columnspan=2, sticky=tk.EW, pady=(0, 4))
+        sug_lug_ed_frame.grid_remove()
 
-        for idx, (clave, etiqueta) in enumerate(campos_editables, start=1):
+        lb_sug_ed = tk.Listbox(
+            sug_lug_ed_frame,
+            height=3,
+            bg="#FFFFFF",
+            fg=TEXT_MAIN,
+            selectbackground=ACCENT,
+            selectforeground="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground="#B6D6F6",
+            relief=tk.FLAT,
+            font=("Segoe UI", 8),
+            activestyle="none",
+        )
+        lb_sug_ed.pack(fill=tk.X)
+
+        estado_lug_ed = {"cands": [], "aplicando": False}
+
+        filas_ed = {
+            "Ubicacion": 1,
+            "Edad": 2,
+            "Fecha": 3,
+            "Lugar": 4,
+            "Contacto": 6,
+            "Dato": 7,
+        }
+
+        for clave, etiqueta in campos_editables:
+            fila = filas_ed[clave]
             tk.Label(frame, text=f"{etiqueta}:", bg=BG_CARD, fg=TEXT_MUTED).grid(
-                row=idx, column=0, sticky=tk.W, padx=(0, 10), pady=4
+                row=fila, column=0, sticky=tk.W, padx=(0, 10), pady=4
             )
             var = tk.StringVar(value=reg.get(clave, ""))
             vars_edit[clave] = var
 
+            entry_ed = ttk.Entry(frame, textvariable=var, width=32)
+            entry_ed.grid(row=fila, column=1, sticky=tk.EW, pady=4)
+
             if clave == "Lugar":
-                cb_lug_ed = ttk.Combobox(frame, textvariable=var, values=opciones_lugares_ed, width=30)
-                cb_lug_ed.grid(row=idx, column=1, sticky=tk.EW, pady=4)
-
-                def elegir_lugar_ed(_e=None, cb=cb_lug_ed, v_l=var, v_m=vars_edit["Mapa"], v_n=vars_edit["Notas_Ubicacion"]):
-                    i_sel = cb.current()
-                    if 0 <= i_sel < len(self._lugares_previos_cache):
-                        l_s, m_s, n_s = self._lugares_previos_cache[i_sel]
+                def actualizar_sug_ed(*_args, v_l=var):
+                    if estado_lug_ed["aplicando"]:
+                        return
+                    cands = self._buscar_sugerencias_lugar(v_l.get(), limite=5)
+                    estado_lug_ed["cands"] = cands
+                    lb_sug_ed.delete(0, tk.END)
+                    if cands:
+                        for c in cands:
+                            lb_sug_ed.insert(tk.END, self._formatear_linea_sugerencia_lugar(c))
+                        lb_sug_ed.selection_set(0)
+                        sug_lug_ed_frame.grid()
                     else:
-                        hall = self._buscar_lugar_previo(v_l.get())
-                        if not hall:
-                            return
-                        l_s, m_s, n_s = hall
-                    v_l.set(l_s)
-                    if m_s:
-                        v_m.set(m_s)
-                    if n_s:
-                        v_n.set(n_s)
-                    actualizar_boton_mapa_edit()
+                        sug_lug_ed_frame.grid_remove()
 
-                cb_lug_ed.bind("<<ComboboxSelected>>", elegir_lugar_ed)
+                def aplicar_sug_ed(_e=None, v_l=var, v_m=vars_edit["Mapa"], v_n=vars_edit["Notas_Ubicacion"]):
+                    sel = lb_sug_ed.curselection()
+                    idx_s = sel[0] if sel else 0
+                    cands = estado_lug_ed["cands"]
+                    if 0 <= idx_s < len(cands):
+                        it = cands[idx_s]
+                        estado_lug_ed["aplicando"] = True
+                        try:
+                            v_l.set(it.get("lugar", ""))
+                            if it.get("mapa"):
+                                v_m.set(it["mapa"])
+                            if it.get("notas"):
+                                v_n.set(it["notas"])
+                        finally:
+                            estado_lug_ed["aplicando"] = False
+                        sug_lug_ed_frame.grid_remove()
+                        actualizar_boton_mapa_edit()
+
+                var.trace_add("write", actualizar_sug_ed)
+                entry_ed.bind(
+                    "<Down>",
+                    lambda _e: (lb_sug_ed.focus_set(), "break") if sug_lug_ed_frame.winfo_ismapped() else None,
+                )
+                entry_ed.bind("<Escape>", lambda _e: sug_lug_ed_frame.grid_remove())
+                lb_sug_ed.bind("<ButtonRelease-1>", aplicar_sug_ed)
+                lb_sug_ed.bind("<Return>", aplicar_sug_ed)
+                lb_sug_ed.bind("<Escape>", lambda _e: sug_lug_ed_frame.grid_remove())
 
                 btn_mapa_ed = ttk.Button(frame, text="📍 Mapa", style="Soft.TButton")
                 btn_mapa_ed.configure(
-                    command=lambda v_m=vars_edit["Mapa"], v_n=vars_edit["Notas_Ubicacion"], parent=win_edit, b=btn_mapa_ed: self._abrir_popup_mapa(
-                        v_m, parent, b, var_notas=v_n, al_guardar_callback=actualizar_boton_mapa_edit
+                    command=lambda v_m=vars_edit["Mapa"], v_n=vars_edit["Notas_Ubicacion"], v_l=var, parent=win_edit, b=btn_mapa_ed: self._abrir_popup_mapa(
+                        v_m,
+                        parent,
+                        b,
+                        var_notas=v_n,
+                        var_lugar=v_l,
+                        al_guardar_callback=actualizar_boton_mapa_edit,
                     )
                 )
-                btn_mapa_ed.grid(row=idx, column=2, padx=(6, 0), pady=4)
+                btn_mapa_ed.grid(row=fila, column=2, padx=(6, 0), pady=4)
                 btn_mapa_ed_ref.append(btn_mapa_ed)
                 actualizar_boton_mapa_edit()
-            else:
-                ttk.Entry(frame, textvariable=var, width=32).grid(row=idx, column=1, sticky=tk.EW, pady=4)
-                if clave == "Edad":
-                    ttk.Button(
-                        frame,
-                        text="Edad ↔ Año",
-                        style="Soft.TButton",
-                        command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): convertir_edad_edit(v_ed, v_fe),
-                    ).grid(row=idx, column=2, padx=(6, 0), pady=4)
-                elif clave == "Fecha":
-                    btn_cal_ed = ttk.Button(frame, text="Calendario", style="Soft.TButton")
-                    btn_cal_ed.configure(
-                        command=lambda v=var, b=btn_cal_ed: SelectorCalendario(win_edit, v, b)
-                    )
-                    btn_cal_ed.grid(row=idx, column=2, padx=(6, 0), pady=4)
+            elif clave == "Edad":
+                ttk.Button(
+                    frame,
+                    text="Edad ↔ Año",
+                    style="Soft.TButton",
+                    command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): convertir_edad_edit(v_ed, v_fe),
+                ).grid(row=fila, column=2, padx=(6, 0), pady=4)
+            elif clave == "Fecha":
+                btn_cal_ed = ttk.Button(frame, text="Calendario", style="Soft.TButton")
+                btn_cal_ed.configure(
+                    command=lambda v=var, b=btn_cal_ed: SelectorCalendario(win_edit, v, b)
+                )
+                btn_cal_ed.grid(row=fila, column=2, padx=(6, 0), pady=4)
 
-        fila_val = len(campos_editables) + 1
+        fila_val = 8
         tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(
             row=fila_val, column=0, sticky=tk.W, padx=(0, 10), pady=4
         )
@@ -3080,7 +3270,6 @@ class AppRegistro:
                             sincronizadas += 1
 
             self._sobrescribir_csv()
-            self._refrescar_combo_lugares()
             self._refrescar_lista()
             msg = "Cambios guardados"
             if sincronizadas:
@@ -3451,7 +3640,6 @@ class AppRegistro:
                 self.registros.pop(indice)
                 self._sobrescribir_csv()
                 self._actualizar_valores_filtro_id()
-                self._refrescar_combo_lugares()
                 self._refrescar_lista()
                 self._mostrar_toast("Registro eliminado (respaldo guardado)")
                 win.destroy()
