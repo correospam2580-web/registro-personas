@@ -726,7 +726,11 @@ class AppRegistro:
 
         actual_raw = var_mapa.get().strip()
         coords_iniciales = extraer_coordenadas_texto(actual_raw)
-        url_inicial = "" if (coords_iniciales and not actual_raw.lower().startswith(("http", "www.", "maps.", "goo.gl/"))) else normalizar_url_mapa(actual_raw)
+        url_inicial = (
+            ""
+            if (coords_iniciales and not actual_raw.lower().startswith(("http", "www.", "maps.", "goo.gl/")))
+            else normalizar_url_mapa(actual_raw)
+        )
 
         var_url = tk.StringVar(value=url_inicial)
         var_coords = tk.StringVar(value=formatear_coordenadas(coords_iniciales))
@@ -930,7 +934,13 @@ class AppRegistro:
         right_panel.pack_propagate(False)
 
         lbl_sitio_sel = tk.Label(
-            right_panel, text="Selecciona un punto o sitio", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 10, "bold"), wraplength=265, justify=tk.LEFT
+            right_panel,
+            text="Selecciona un punto o sitio",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 10, "bold"),
+            wraplength=265,
+            justify=tk.LEFT,
         )
         lbl_sitio_sel.pack(anchor=tk.W)
 
@@ -964,7 +974,9 @@ class AppRegistro:
             lbl_sitio_sel.config(text=str(g["titulo"]))
             c_val = g["coords"]
             lbl_coords_sel.config(
-                text=f"Coordenadas: {formatear_coordenadas(c_val)}" if isinstance(c_val, tuple) else "Sin coordenadas exactas (agrupado por sitio)"
+                text=f"Coordenadas: {formatear_coordenadas(c_val)}"
+                if isinstance(c_val, tuple)
+                else "Sin coordenadas exactas (agrupado por sitio)"
             )
             entries = list(g["items"]) if isinstance(g["items"], list) else []
             estado_sel["entries"] = entries
@@ -1019,6 +1031,8 @@ class AppRegistro:
         lista_personas.bind("<Double-Button-1>", lambda _e: abrir_ficha_seleccionada())
 
         def dibujar_mapa(_e=None) -> None:
+            if not canvas_mapa.winfo_exists():
+                return
             canvas_mapa.delete("all")
             w = max(canvas_mapa.winfo_width(), 300)
             h = max(canvas_mapa.winfo_height(), 240)
@@ -1637,7 +1651,12 @@ class AppRegistro:
 
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+        # Scroll aislado: solo desplaza la lista principal si el cursor está sobre ella y no hay ventana secundaria encima
+        self.canvas.bind("<Enter>", lambda _e: self.canvas.bind("<MouseWheel>", self._on_mousewheel))
+        self.canvas.bind("<Leave>", lambda _e: self.canvas.unbind("<MouseWheel>"))
+        self.lista_inner.bind("<Enter>", lambda _e: self.canvas.bind("<MouseWheel>", self._on_mousewheel))
+        self.lista_inner.bind("<Leave>", lambda _e: self.canvas.unbind("<MouseWheel>"))
         self._ultimos_pares_filtrados: list[tuple[int, dict[str, str]]] = []
 
     def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
@@ -1913,8 +1932,16 @@ class AppRegistro:
         self._actualizar_etiqueta_id()
         self._mostrar_toast(f"Rellenado desde {pid or reg.get('Nombre', '')}")
 
-    def _on_mousewheel(self, event: tk.Event) -> None:
+    def _on_mousewheel(self, event: tk.Event) -> str:
+        if not self.canvas.winfo_exists():
+            return "break"
+        try:
+            if event.widget.winfo_toplevel() is not self.root:
+                return "break"
+        except tk.TclError:
+            return "break"
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        return "break"
 
     def _obtener_ksf_texto(self) -> str:
         return construir_ksf_texto(
@@ -2916,7 +2943,7 @@ class AppRegistro:
         )
         acciones.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # Área desplazable con scrollbar y rueda del ratón
+        # Área desplazable con scrollbar y rueda del ratón aislada a esta ventana
         scroll_wrap = tk.Frame(win, bg=BG_APP)
         scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
@@ -2938,12 +2965,19 @@ class AppRegistro:
         ficha_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         ficha_sb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        def _scroll_ficha(event: tk.Event) -> None:
-            if ficha_canvas.winfo_exists():
-                ficha_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        def _scroll_ficha(event: tk.Event) -> str:
+            if not ficha_canvas.winfo_exists() or not win.winfo_exists():
+                return "break"
+            try:
+                if event.widget.winfo_toplevel() is not win:
+                    return "break"
+            except tk.TclError:
+                return "break"
+            ficha_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            return "break"
 
-        ficha_canvas.bind("<MouseWheel>", _scroll_ficha)
-        ficha_body.bind("<MouseWheel>", _scroll_ficha)
+        win.bind_all("<MouseWheel>", _scroll_ficha, add="+")
+        win.bind("<Destroy>", lambda _e: win.unbind_all("<MouseWheel>"))
 
         entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
         if len(entradas_mismo_id) > 1:
@@ -2951,7 +2985,6 @@ class AppRegistro:
                 ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8
             )
             hist_frame.pack(fill=tk.X, padx=14, pady=(12, 0))
-            hist_frame.bind("<MouseWheel>", _scroll_ficha)
 
             tk.Label(
                 hist_frame,
@@ -2999,7 +3032,6 @@ class AppRegistro:
 
         top = tk.Frame(ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=12)
         top.pack(fill=tk.X, padx=14, pady=(10, 0))
-        top.bind("<MouseWheel>", _scroll_ficha)
 
         campos_ficha = [
             ("ID_Persona", "ID_Persona"),
@@ -3074,7 +3106,6 @@ class AppRegistro:
             ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
         )
         gal_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
-        gal_frame.bind("<MouseWheel>", _scroll_ficha)
 
         tk.Label(
             gal_frame,
