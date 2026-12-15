@@ -627,13 +627,49 @@ class AppRegistro:
             return
         webbrowser.open(url)
 
-    def _abrir_popup_mapa(self, var_mapa: tk.StringVar, padre: tk.Misc) -> None:
+    def _posicionar_popup_en_clic(self, pop: tk.Toplevel, ancho: int, alto: int, widget_ref: tk.Misc | None = None) -> None:
+        try:
+            px, py = pop.winfo_pointerxy()
+        except tk.TclError:
+            px, py = 200, 200
+
+        if widget_ref is not None:
+            try:
+                wx = widget_ref.winfo_rootx()
+                wy = widget_ref.winfo_rooty()
+                wh = widget_ref.winfo_height()
+                if abs(px - wx) > 400 or abs(py - wy) > 400:
+                    px = wx + 12
+                    py = wy + wh + 6
+            except tk.TclError:
+                pass
+
+        pos_x = px - (ancho // 2)
+        pos_y = py + 12
+
+        sw = pop.winfo_screenwidth()
+        sh = pop.winfo_screenheight()
+
+        if pos_x + ancho > sw - 12:
+            pos_x = sw - ancho - 12
+        if pos_x < 12:
+            pos_x = 12
+
+        if pos_y + alto > sh - 40:
+            pos_y = py - alto - 12
+        if pos_y < 12:
+            pos_y = 12
+
+        pop.geometry(f"{ancho}x{alto}+{pos_x}+{pos_y}")
+
+    def _abrir_popup_mapa(self, var_mapa: tk.StringVar, padre: tk.Misc, widget_boton: tk.Misc | None = None) -> None:
         pop = tk.Toplevel(padre)
         pop.title("Enlace de mapa")
-        pop.geometry("430x165")
+        ancho, alto = 430, 165
         pop.resizable(False, False)
         pop.configure(bg=BG_CARD)
         pop.transient(padre.winfo_toplevel())
+        self._posicionar_popup_en_clic(pop, ancho, alto, widget_boton)
         pop.grab_set()
         pop.bind("<Escape>", lambda _e: pop.destroy())
 
@@ -983,7 +1019,9 @@ class AppRegistro:
             left_outer,
             text="📍 Mapa",
             style="Soft.TButton",
-            command=lambda: self._abrir_popup_mapa(self.vars["Mapa"], left_outer),
+        )
+        self.btn_mapa_form.configure(
+            command=lambda: self._abrir_popup_mapa(self.vars["Mapa"], left_outer, self.btn_mapa_form)
         )
         self.btn_mapa_form.grid(row=6, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
@@ -2299,12 +2337,13 @@ class AppRegistro:
                     command=lambda v=var: SelectorCalendario(win_edit, v),
                 ).grid(row=idx, column=2, padx=(6, 0), pady=4)
             elif clave == "Lugar":
-                ttk.Button(
-                    frame,
-                    text="📍 Mapa",
-                    style="Soft.TButton",
-                    command=lambda v_m=vars_edit["Mapa"], parent=win_edit: self._abrir_popup_mapa(v_m, parent),
-                ).grid(row=idx, column=2, padx=(6, 0), pady=4)
+                btn_mapa_ed = ttk.Button(frame, text="📍 Mapa", style="Soft.TButton")
+                btn_mapa_ed.configure(
+                    command=lambda v_m=vars_edit["Mapa"], parent=win_edit, b=btn_mapa_ed: self._abrir_popup_mapa(
+                        v_m, parent, b
+                    )
+                )
+                btn_mapa_ed.grid(row=idx, column=2, padx=(6, 0), pady=4)
 
         fila_val = len(campos_editables) + 1
         tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(
