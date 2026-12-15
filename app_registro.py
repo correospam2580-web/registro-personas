@@ -700,7 +700,6 @@ class AppRegistro:
             if q not in combinado and not all(tok in combinado for tok in tokens):
                 continue
 
-            # Agrupamos por sitio + persona + mapa/notas para distinguir ej. Aeropuerto de José vs Aeropuerto de Juan (China)
             clave_sitio = (
                 lugar_norm,
                 pid_raw or normalizar_texto(nom_raw),
@@ -789,8 +788,11 @@ class AppRegistro:
             return "break"
         return None
 
-    def _al_escribir_lugar_form(self) -> None:
+    def _al_escribir_lugar_form(self, desde_teclado: bool = False) -> None:
         if self._aplicando_sugerencia:
+            return
+        if not desde_teclado:
+            self.sugerencias_lugar_frame.grid_remove()
             return
 
         txt = self.vars["Lugar"].get()
@@ -1633,8 +1635,6 @@ class AppRegistro:
                 var.set(formatear_fecha_visible())
             if clave == "Nombre":
                 var.trace_add("write", lambda *_: self._comprobar_coincidencia())
-            elif clave == "Lugar":
-                var.trace_add("write", lambda *_: self._al_escribir_lugar_form())
             self.vars[clave] = var
 
             entry = ttk.Entry(left_outer, textvariable=var, width=26)
@@ -1645,6 +1645,7 @@ class AppRegistro:
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
             elif clave == "Lugar":
                 self.entry_lugar_form = entry
+                entry.bind("<KeyRelease>", lambda e: self._al_escribir_lugar_form(desde_teclado=True) if e.keysym not in {"Return", "Escape", "Down", "Up", "Tab"} else None)
                 entry.bind("<Down>", self._enfocar_sugerencias_lugar)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_lugar_frame.grid_remove())
 
@@ -1966,7 +1967,6 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # Registro centralizado de canvases desplazables por ventana
         self._canvases_desplazables = [(self.root, self.canvas)]
         self.root.bind_all("<MouseWheel>", self._on_mousewheel_global, add="+")
         self._ultimos_pares_filtrados: list[tuple[int, dict[str, str]]] = []
@@ -3084,8 +3084,10 @@ class AppRegistro:
             entry_ed.grid(row=fila, column=1, sticky=tk.EW, pady=4)
 
             if clave == "Lugar":
-                def actualizar_sug_ed(*_args, v_l=var):
+                def actualizar_sug_ed(event=None, v_l=var):
                     if estado_lug_ed["aplicando"]:
+                        return
+                    if event is not None and event.keysym in {"Return", "Escape", "Down", "Up", "Tab"}:
                         return
                     cands = self._buscar_sugerencias_lugar(v_l.get(), limite=5)
                     estado_lug_ed["cands"] = cands
@@ -3116,7 +3118,7 @@ class AppRegistro:
                         sug_lug_ed_frame.grid_remove()
                         actualizar_boton_mapa_edit()
 
-                var.trace_add("write", actualizar_sug_ed)
+                entry_ed.bind("<KeyRelease>", actualizar_sug_ed)
                 entry_ed.bind(
                     "<Down>",
                     lambda _e: (lb_sug_ed.focus_set(), "break") if sug_lug_ed_frame.winfo_ismapped() else None,
@@ -3217,6 +3219,9 @@ class AppRegistro:
         cb_f_edit.bind("<<ComboboxSelected>>", lambda _e: var_f_edit.set(True))
 
         def guardar_cambios():
+            estado_lug_ed["aplicando"] = True
+            sug_lug_ed_frame.grid_remove()
+
             ubicacion_anterior = reg.get("Ubicacion", "")
             edad_anterior = reg.get("Edad", "")
             contacto_anterior = reg.get("Contacto", "")
@@ -3358,13 +3363,11 @@ class AppRegistro:
         else:
             posicionar_ventana_en_clic(win, 780, 680, widget_origen, centrar_en_puntero=True)
 
-        # Barra inferior fija para no perder nunca los botones al achicar la ventana
         acciones = tk.Frame(
             win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=10
         )
         acciones.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # Área desplazable con scrollbar y rueda del ratón aislada a esta ventana
         scroll_wrap = tk.Frame(win, bg=BG_APP)
         scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
