@@ -73,6 +73,32 @@ def normalizar_url_mapa(valor: str) -> str:
     return txt
 
 
+def extraer_coordenadas_texto(texto: str) -> tuple[float, float] | None:
+    raw = (texto or "").strip()
+    if not raw:
+        return None
+    patrones = [
+        r"@(-?\d+\.\d+),\s*(-?\d+\.\d+)",
+        r"[?&]q=(-?\d+\.\d+),\s*(-?\d+\.\d+)",
+        r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
+        r"(?<!\d)(-?\d{1,2}\.\d{2,}),\s*(-?\d{1,3}\.\d{2,})(?!\d)",
+    ]
+    for pat in patrones:
+        m = re.search(pat, raw)
+        if m:
+            lat = float(m.group(1))
+            lon = float(m.group(2))
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                return lat, lon
+    return None
+
+
+def formatear_coordenadas(coords: tuple[float, float] | None) -> str:
+    if coords is None:
+        return ""
+    return f"{coords[0]:.6f}, {coords[1]:.6f}"
+
+
 def parsear_fecha(valor: str) -> date | None:
     texto = (valor or "").strip()
     if not texto:
@@ -344,18 +370,65 @@ def parsear_ksf_texto(ksf_raw: str) -> tuple[bool, bool, str, bool, str]:
     return tiene_k, tiene_s, var_s, tiene_f, var_f
 
 
+def posicionar_ventana_en_clic(
+    win: tk.Toplevel,
+    ancho: int,
+    alto: int,
+    widget_ref: tk.Misc | None = None,
+    centrar_en_puntero: bool = False,
+) -> None:
+    try:
+        px, py = win.winfo_pointerxy()
+    except tk.TclError:
+        px, py = 300, 250
+
+    if widget_ref is not None:
+        try:
+            wx = widget_ref.winfo_rootx()
+            wy = widget_ref.winfo_rooty()
+            wh = widget_ref.winfo_height()
+            if abs(px - wx) > 500 or abs(py - wy) > 500:
+                px = wx + 12
+                py = wy + wh + 6
+        except tk.TclError:
+            pass
+
+    if centrar_en_puntero:
+        pos_x = px - (ancho // 2)
+        pos_y = py - (alto // 2)
+    else:
+        pos_x = px - (ancho // 2)
+        pos_y = py + 12
+
+    sw = win.winfo_screenwidth()
+    sh = win.winfo_screenheight()
+
+    if pos_x + ancho > sw - 12:
+        pos_x = sw - ancho - 12
+    if pos_x < 12:
+        pos_x = 12
+
+    if pos_y + alto > sh - 40:
+        pos_y = py - alto - 12
+    if pos_y < 12:
+        pos_y = 12
+
+    win.geometry(f"{ancho}x{alto}+{pos_x}+{pos_y}")
+
+
 class SelectorCalendario(tk.Toplevel):
     MESES = [
         "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
         "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
     ]
 
-    def __init__(self, padre: tk.Misc, var_destino: tk.StringVar):
+    def __init__(self, padre: tk.Misc, var_destino: tk.StringVar, widget_boton: tk.Misc | None = None):
         super().__init__(padre)
         self.title("Elegir fecha")
         self.resizable(False, False)
         self.configure(bg=BG_CARD)
         self.var_destino = var_destino
+        self.widget_boton = widget_boton
 
         inicial = parsear_fecha(var_destino.get()) or date.today()
         self.anio = inicial.year
@@ -366,6 +439,7 @@ class SelectorCalendario(tk.Toplevel):
         self._render_dias()
 
         self.transient(padre.winfo_toplevel())
+        posicionar_ventana_en_clic(self, 285, 295, self.widget_boton, centrar_en_puntero=False)
         self.grab_set()
         self.bind("<Escape>", lambda _e: self.destroy())
 
@@ -613,123 +687,151 @@ class AppRegistro:
         else:
             self._mostrar_toast(f"Cambiado: {actual} → {convertido}")
 
-    def _abrir_enlace_mapa(self, raw_url: str, padre: tk.Misc | None = None) -> None:
+    def _resolver_url_mapa(self, raw_url: str, raw_coords: str = "") -> str:
         url = normalizar_url_mapa(raw_url)
+        if url.startswith(("http://", "https://")):
+            return url
+        coords = extraer_coordenadas_texto(raw_coords) or extraer_coordenadas_texto(raw_url)
+        if coords is not None:
+            return f"https://www.google.com/maps?q={coords[0]:.6f},{coords[1]:.6f}"
+        return url
+
+    def _abrir_enlace_mapa(self, raw_url: str, padre: tk.Misc | None = None, raw_coords: str = "") -> None:
+        url = self._resolver_url_mapa(raw_url, raw_coords)
         if not url:
-            self._mostrar_toast("No hay enlace de mapa guardado", es_aviso=True)
+            self._mostrar_toast("No hay enlace ni coordenadas de mapa guardadas", es_aviso=True)
             return
         if not url.startswith(("http://", "https://")):
             messagebox.showwarning(
                 "Enlace no válido",
-                "Introduce un enlace válido (por ejemplo, de Google Maps) empezando por http:// o https://.",
+                "Introduce un enlace válido (por ejemplo, de Google Maps) o coordenadas 'lat, lon'.",
                 parent=padre or self.root,
             )
             return
         webbrowser.open(url)
 
-    def _posicionar_popup_en_clic(self, pop: tk.Toplevel, ancho: int, alto: int, widget_ref: tk.Misc | None = None) -> None:
-        try:
-            px, py = pop.winfo_pointerxy()
-        except tk.TclError:
-            px, py = 200, 200
-
-        if widget_ref is not None:
-            try:
-                wx = widget_ref.winfo_rootx()
-                wy = widget_ref.winfo_rooty()
-                wh = widget_ref.winfo_height()
-                if abs(px - wx) > 400 or abs(py - wy) > 400:
-                    px = wx + 12
-                    py = wy + wh + 6
-            except tk.TclError:
-                pass
-
-        pos_x = px - (ancho // 2)
-        pos_y = py + 12
-
-        sw = pop.winfo_screenwidth()
-        sh = pop.winfo_screenheight()
-
-        if pos_x + ancho > sw - 12:
-            pos_x = sw - ancho - 12
-        if pos_x < 12:
-            pos_x = 12
-
-        if pos_y + alto > sh - 40:
-            pos_y = py - alto - 12
-        if pos_y < 12:
-            pos_y = 12
-
-        pop.geometry(f"{ancho}x{alto}+{pos_x}+{pos_y}")
-
     def _abrir_popup_mapa(self, var_mapa: tk.StringVar, padre: tk.Misc, widget_boton: tk.Misc | None = None) -> None:
         pop = tk.Toplevel(padre)
-        pop.title("Enlace de mapa")
-        ancho, alto = 430, 165
+        pop.title("Mapa y coordenadas")
+        ancho, alto = 445, 225
         pop.resizable(False, False)
         pop.configure(bg=BG_CARD)
         pop.transient(padre.winfo_toplevel())
-        self._posicionar_popup_en_clic(pop, ancho, alto, widget_boton)
+        posicionar_ventana_en_clic(pop, ancho, alto, widget_boton, centrar_en_puntero=False)
         pop.grab_set()
         pop.bind("<Escape>", lambda _e: pop.destroy())
 
         box = tk.Frame(pop, bg=BG_CARD, padx=14, pady=12)
         box.pack(fill=tk.BOTH, expand=True)
 
+        actual_raw = var_mapa.get().strip()
+        coords_iniciales = extraer_coordenadas_texto(actual_raw)
+        url_inicial = "" if (coords_iniciales and not actual_raw.lower().startswith(("http", "www.", "maps.", "goo.gl/"))) else normalizar_url_mapa(actual_raw)
+
+        var_url = tk.StringVar(value=url_inicial)
+        var_coords = tk.StringVar(value=formatear_coordenadas(coords_iniciales))
+
+        if not var_url.get() and not var_coords.get():
+            try:
+                clip = (self.root.clipboard_get() or "").strip()
+                c_clip = extraer_coordenadas_texto(clip)
+                u_clip = normalizar_url_mapa(clip)
+                if u_clip.startswith(("http://", "https://")):
+                    var_url.set(u_clip)
+                if c_clip is not None:
+                    var_coords.set(formatear_coordenadas(c_clip))
+            except tk.TclError:
+                pass
+
         tk.Label(
             box,
-            text="Enlace de Google Maps (o URL del sitio):",
+            text="Enlace de Google Maps (o URL):",
             bg=BG_CARD,
             fg=TEXT_MAIN,
             font=("Segoe UI", 9, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 6))
+        ).pack(anchor=tk.W, pady=(0, 4))
 
-        var_temp = tk.StringVar(value=var_mapa.get().strip())
-        if not var_temp.get():
-            try:
-                clip = (self.root.clipboard_get() or "").strip()
-                posible = normalizar_url_mapa(clip)
-                if posible.startswith(("http://", "https://")):
-                    var_temp.set(posible)
-            except tk.TclError:
-                pass
+        fila_url = tk.Frame(box, bg=BG_CARD)
+        fila_url.pack(fill=tk.X, pady=(0, 8))
 
-        fila_in = tk.Frame(box, bg=BG_CARD)
-        fila_in.pack(fill=tk.X, pady=(0, 10))
-
-        entry_url = ttk.Entry(fila_in, textvariable=var_temp)
+        entry_url = ttk.Entry(fila_url, textvariable=var_url)
         entry_url.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        entry_url.focus_set()
 
-        def pegar_desde_portapapeles():
+        def pegar_url():
             try:
                 txt = (self.root.clipboard_get() or "").strip()
                 if txt:
-                    var_temp.set(normalizar_url_mapa(txt))
+                    var_url.set(normalizar_url_mapa(txt))
+                    c_found = extraer_coordenadas_texto(txt)
+                    if c_found and not var_coords.get().strip():
+                        var_coords.set(formatear_coordenadas(c_found))
             except tk.TclError:
                 pass
 
-        ttk.Button(fila_in, text="Pegar", style="Soft.TButton", command=pegar_desde_portapapeles).pack(
+        ttk.Button(fila_url, text="Pegar", style="Soft.TButton", command=pegar_url).pack(side=tk.LEFT, padx=(6, 0))
+
+        tk.Label(
+            box,
+            text="Coordenadas (latitud, longitud — ej. 36.5101, -4.8824):",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        fila_coords = tk.Frame(box, bg=BG_CARD)
+        fila_coords.pack(fill=tk.X, pady=(0, 10))
+
+        entry_coords = ttk.Entry(fila_coords, textvariable=var_coords)
+        entry_coords.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        entry_url.focus_set()
+
+        def sacar_coords_de_url():
+            c_found = extraer_coordenadas_texto(var_url.get())
+            if c_found is not None:
+                var_coords.set(formatear_coordenadas(c_found))
+                self._mostrar_toast("Coordenadas extraídas del enlace")
+            else:
+                self._mostrar_toast("No se encontraron coordenadas en el enlace", es_aviso=True)
+
+        ttk.Button(fila_coords, text="Desde URL", style="Soft.TButton", command=sacar_coords_de_url).pack(
             side=tk.LEFT, padx=(6, 0)
         )
 
         fila_acc = tk.Frame(box, bg=BG_CARD)
         fila_acc.pack(fill=tk.X, side=tk.BOTTOM)
 
+        def componer_valor_mapa() -> tuple[str, bool]:
+            u_limpia = normalizar_url_mapa(var_url.get())
+            c_limpias = extraer_coordenadas_texto(var_coords.get())
+            if not u_limpia and c_limpias is not None:
+                return formatear_coordenadas(c_limpias), True
+            if u_limpia and c_limpias is not None and extraer_coordenadas_texto(u_limpia) is None:
+                sep = "&" if "?" in u_limpia else "?"
+                return f"{u_limpia}{sep}q={c_limpias[0]:.6f},{c_limpias[1]:.6f}", True
+            return u_limpia, bool(u_limpia)
+
         def guardar_y_cerrar():
-            limpio = normalizar_url_mapa(var_temp.get())
-            var_mapa.set(limpio)
+            c_raw = var_coords.get().strip()
+            if c_raw and extraer_coordenadas_texto(c_raw) is None:
+                messagebox.showwarning(
+                    "Coordenadas no válidas",
+                    "Escribe las coordenadas como 'latitud, longitud' (por ejemplo: 36.5101, -4.8824).",
+                    parent=pop,
+                )
+                return
+            valor_final, tiene_algo = componer_valor_mapa()
+            var_mapa.set(valor_final)
             self._actualizar_aspecto_boton_mapa()
-            if limpio:
-                self._mostrar_toast("Enlace de mapa guardado en el registro")
+            if tiene_algo:
+                self._mostrar_toast("Mapa / coordenadas guardados en el registro")
             else:
-                self._mostrar_toast("Enlace de mapa quitado")
+                self._mostrar_toast("Mapa / coordenadas quitados")
             pop.destroy()
 
         def limpiar_y_cerrar():
             var_mapa.set("")
             self._actualizar_aspecto_boton_mapa()
-            self._mostrar_toast("Enlace de mapa quitado")
+            self._mostrar_toast("Mapa / coordenadas quitados")
             pop.destroy()
 
         ttk.Button(fila_acc, text="Guardar", style="Accent.TButton", command=guardar_y_cerrar).pack(side=tk.LEFT)
@@ -737,7 +839,7 @@ class AppRegistro:
             fila_acc,
             text="Abrir",
             style="Soft.TButton",
-            command=lambda: self._abrir_enlace_mapa(var_temp.get(), pop),
+            command=lambda: self._abrir_enlace_mapa(var_url.get(), pop, var_coords.get()),
         ).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(fila_acc, text="Quitar", style="Soft.TButton", command=limpiar_y_cerrar).pack(
             side=tk.LEFT, padx=(6, 0)
@@ -745,12 +847,246 @@ class AppRegistro:
         ttk.Button(fila_acc, text="Cancelar", style="Soft.TButton", command=pop.destroy).pack(side=tk.RIGHT)
 
         entry_url.bind("<Return>", lambda _e: guardar_y_cerrar())
+        entry_coords.bind("<Return>", lambda _e: guardar_y_cerrar())
 
     def _actualizar_aspecto_boton_mapa(self) -> None:
         if not hasattr(self, "btn_mapa_form"):
             return
-        tiene = bool(normalizar_url_mapa(self.vars["Mapa"].get()))
+        raw = self.vars["Mapa"].get().strip()
+        tiene = bool(normalizar_url_mapa(raw) or extraer_coordenadas_texto(raw))
         self.btn_mapa_form.config(text="📍 Mapa ✓" if tiene else "📍 Mapa")
+
+    def _extraer_coordenadas_registro(self, reg: dict[str, str]) -> tuple[float, float] | None:
+        return (
+            extraer_coordenadas_texto(reg.get("Mapa", ""))
+            or extraer_coordenadas_texto(reg.get("Lugar", ""))
+            or extraer_coordenadas_texto(reg.get("Ubicacion", ""))
+        )
+
+    def _abrir_visor_mapa_filtros(
+        self, pares_filtrados: list[tuple[int, dict[str, str]]], widget_boton: tk.Misc | None = None
+    ) -> None:
+        win_map = tk.Toplevel(self.root)
+        win_map.title("Mapa de sitios y registros")
+        ancho, alto = 880, 580
+        win_map.minsize(680, 440)
+        win_map.configure(bg=BG_APP)
+        posicionar_ventana_en_clic(win_map, ancho, alto, widget_boton, centrar_en_puntero=True)
+        win_map.bind("<Escape>", lambda _e: win_map.destroy())
+
+        grupos: dict[str, dict[str, object]] = {}
+        for idx_real, reg in pares_filtrados:
+            lugar_txt = (reg.get("Lugar") or "").strip()
+            mapa_txt = (reg.get("Mapa") or "").strip()
+            coords = self._extraer_coordenadas_registro(reg)
+            clave_sitio = lugar_txt or (formatear_coordenadas(coords) if coords else "") or mapa_txt
+            if not clave_sitio:
+                continue
+            clave_norm = normalizar_texto(clave_sitio)
+            if clave_norm not in grupos:
+                grupos[clave_norm] = {
+                    "titulo": lugar_txt or formatear_coordenadas(coords) or clave_sitio,
+                    "coords": coords,
+                    "url": self._resolver_url_mapa(mapa_txt, formatear_coordenadas(coords)),
+                    "items": [],
+                }
+            g = grupos[clave_norm]
+            if g["coords"] is None and coords is not None:
+                g["coords"] = coords
+            if not g["url"]:
+                g["url"] = self._resolver_url_mapa(mapa_txt, formatear_coordenadas(coords))
+            cast_items = g["items"]
+            assert isinstance(cast_items, list)
+            cast_items.append((idx_real, reg))
+
+        top_bar = tk.Frame(win_map, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8)
+        top_bar.pack(fill=tk.X, padx=12, pady=(10, 6))
+        tk.Label(
+            top_bar,
+            text=f"Sitios y puntos de los registros actuales ({len(grupos)} sitio(s))",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            top_bar,
+            text="Los puntos con coordenadas lat/lon se ubican a escala; los demás se listan por sitio.",
+            bg=BG_CARD,
+            fg=TEXT_MUTED,
+            font=("Segoe UI", 8),
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
+        body = tk.Frame(win_map, bg=BG_APP)
+        body.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+
+        left_map = tk.Frame(body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=8, pady=8)
+        left_map.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+
+        canvas_mapa = tk.Canvas(left_map, bg="#EAF1F8", highlightthickness=1, highlightbackground=BORDER_SUBTLE)
+        canvas_mapa.pack(fill=tk.BOTH, expand=True)
+
+        right_panel = tk.Frame(body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, width=290, padx=10, pady=10)
+        right_panel.pack(side=tk.RIGHT, fill=tk.Y)
+        right_panel.pack_propagate(False)
+
+        lbl_sitio_sel = tk.Label(
+            right_panel, text="Selecciona un punto o sitio", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 10, "bold"), wraplength=265, justify=tk.LEFT
+        )
+        lbl_sitio_sel.pack(anchor=tk.W)
+
+        lbl_coords_sel = tk.Label(
+            right_panel, text="", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 8), wraplength=265, justify=tk.LEFT
+        )
+        lbl_coords_sel.pack(anchor=tk.W, pady=(2, 8))
+
+        lista_personas = tk.Listbox(
+            right_panel,
+            bg=BG_APP,
+            fg=TEXT_MAIN,
+            selectbackground=ACCENT,
+            selectforeground="#FFFFFF",
+            relief=tk.FLAT,
+            font=("Segoe UI", 9),
+        )
+        lista_personas.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        estado_sel = {"grupo": None, "entries": []}
+
+        def mostrar_grupo(g: dict[str, object] | None) -> None:
+            estado_sel["grupo"] = g
+            lista_personas.delete(0, tk.END)
+            if not g:
+                lbl_sitio_sel.config(text="Sin puntos con sitio o coordenadas")
+                lbl_coords_sel.config(text="Añade Lugar o Coordenadas en los registros para verlos aquí.")
+                estado_sel["entries"] = []
+                return
+
+            lbl_sitio_sel.config(text=str(g["titulo"]))
+            c_val = g["coords"]
+            lbl_coords_sel.config(
+                text=f"Coordenadas: {formatear_coordenadas(c_val)}" if isinstance(c_val, tuple) else "Sin coordenadas exactas (agrupado por sitio)"
+            )
+            entries = list(g["items"]) if isinstance(g["items"], list) else []
+            estado_sel["entries"] = entries
+            for _idx_r, r_item in entries:
+                nom_p = r_item.get("Nombre") or "Sin nombre"
+                fec_p = r_item.get("Fecha") or ""
+                pid_p = r_item.get("ID_Persona") or ""
+                linea = f"{nom_p} ({pid_p})" if pid_p else nom_p
+                if fec_p:
+                    linea += f" · {fec_p}"
+                lista_personas.insert(tk.END, linea)
+            if entries:
+                lista_personas.selection_set(0)
+
+        def filtrar_lista_por_sitio() -> None:
+            g = estado_sel["grupo"]
+            if not g:
+                return
+            self.var_filtro_mapa.set(str(g["titulo"]))
+            self._refrescar_lista()
+            win_map.destroy()
+
+        def abrir_ficha_seleccionada() -> None:
+            entries = estado_sel["entries"]
+            if not entries:
+                return
+            sel = lista_personas.curselection()
+            pos = sel[0] if sel else 0
+            if 0 <= pos < len(entries):
+                idx_real, _reg_item = entries[pos]
+                self._abrir_detalle(idx_real, None, win_map)
+
+        def abrir_en_google_grupo() -> None:
+            g = estado_sel["grupo"]
+            if not g:
+                return
+            url_g = str(g.get("url") or "")
+            c_g = g.get("coords")
+            c_str = formatear_coordenadas(c_g) if isinstance(c_g, tuple) else ""
+            self._abrir_enlace_mapa(url_g, win_map, c_str)
+
+        ttk.Button(right_panel, text="Filtrar lista por este sitio", style="Accent.TButton", command=filtrar_lista_por_sitio).pack(
+            fill=tk.X, pady=(0, 6)
+        )
+        ttk.Button(right_panel, text="Abrir ficha", style="Soft.TButton", command=abrir_ficha_seleccionada).pack(
+            fill=tk.X, pady=(0, 6)
+        )
+        ttk.Button(right_panel, text="Abrir en Google Maps", style="Soft.TButton", command=abrir_en_google_grupo).pack(
+            fill=tk.X
+        )
+
+        lista_personas.bind("<Double-Button-1>", lambda _e: abrir_ficha_seleccionada())
+
+        def dibujar_mapa(_e=None) -> None:
+            canvas_mapa.delete("all")
+            w = max(canvas_mapa.winfo_width(), 300)
+            h = max(canvas_mapa.winfo_height(), 240)
+
+            for gx in range(40, w, 48):
+                canvas_mapa.create_line(gx, 0, gx, h, fill="#DCE6F1")
+            for gy in range(40, h, 48):
+                canvas_mapa.create_line(0, gy, w, gy, fill="#DCE6F1")
+
+            lista_grupos = list(grupos.values())
+            con_coords = [g for g in lista_grupos if isinstance(g.get("coords"), tuple)]
+            sin_coords = [g for g in lista_grupos if not isinstance(g.get("coords"), tuple)]
+
+            if not lista_grupos:
+                canvas_mapa.create_text(
+                    w // 2,
+                    h // 2,
+                    text="No hay sitios ni coordenadas en los registros filtrados",
+                    fill=TEXT_MUTED,
+                    font=("Segoe UI", 10),
+                )
+                return
+
+            if con_coords:
+                lats = [float(g["coords"][0]) for g in con_coords]
+                lons = [float(g["coords"][1]) for g in con_coords]
+                min_lat, max_lat = min(lats), max(lats)
+                min_lon, max_lon = min(lons), max(lons)
+                span_lat = max(max_lat - min_lat, 0.01)
+                span_lon = max(max_lon - min_lon, 0.01)
+
+                for g in con_coords:
+                    lat, lon = g["coords"]
+                    nx = (float(lon) - min_lon) / span_lon
+                    ny = (float(lat) - min_lat) / span_lat
+                    px = int(50 + nx * (w - 100))
+                    py = int((h - 55) - ny * (h - 105))
+                    cant = len(g["items"]) if isinstance(g["items"], list) else 1
+                    radio = min(14, 7 + cant * 2)
+
+                    oval = canvas_mapa.create_oval(
+                        px - radio, py - radio, px + radio, py + radio,
+                        fill=ACCENT, outline="#FFFFFF", width=2
+                    )
+                    etiqueta = f"{g['titulo']} ({cant})"
+                    txt_id = canvas_mapa.create_text(
+                        px, py - radio - 10, text=etiqueta, fill=TEXT_MAIN, font=("Segoe UI", 8, "bold")
+                    )
+                    for item_id in (oval, txt_id):
+                        canvas_mapa.tag_bind(item_id, "<Button-1>", lambda _ev, grp=g: mostrar_grupo(grp))
+
+            if sin_coords:
+                y_base = h - 32
+                x_cur = 14
+                canvas_mapa.create_text(14, y_base - 16, text="Sitios sin coordenadas:", anchor=tk.W, fill=TEXT_MUTED, font=("Segoe UI", 8, "bold"))
+                for g in sin_coords[:8]:
+                    cant = len(g["items"]) if isinstance(g["items"], list) else 1
+                    etq = f"📍 {g['titulo']} ({cant})"
+                    pill_id = canvas_mapa.create_text(
+                        x_cur, y_base, text=etq, anchor=tk.W, fill=ACCENT, font=("Segoe UI", 8, "bold")
+                    )
+                    canvas_mapa.tag_bind(pill_id, "<Button-1>", lambda _ev, grp=g: mostrar_grupo(grp))
+                    x_cur += max(110, len(etq) * 7 + 16)
+
+        canvas_mapa.bind("<Configure>", dibujar_mapa)
+        primer_grupo = next(iter(grupos.values()), None)
+        mostrar_grupo(primer_grupo)
+        win_map.after(60, dibujar_mapa)
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -1007,12 +1343,15 @@ class AppRegistro:
             command=lambda: self.vars["Fecha"].set(formatear_fecha_visible()),
         ).grid(row=5, column=2, padx=(4, 0), pady=(0, 6))
 
-        ttk.Button(
+        btn_cal_form = ttk.Button(
             left_outer,
             text="Calendario",
             style="Soft.TButton",
-            command=lambda: SelectorCalendario(left_outer, self.vars["Fecha"]),
-        ).grid(row=5, column=3, padx=(4, 0), pady=(0, 6))
+        )
+        btn_cal_form.configure(
+            command=lambda b=btn_cal_form: SelectorCalendario(left_outer, self.vars["Fecha"], b)
+        )
+        btn_cal_form.grid(row=5, column=3, padx=(4, 0), pady=(0, 6))
 
         # Lugar (dónde se quedó) -> fila 6 con botón compacto de Mapa al lado
         self.btn_mapa_form = ttk.Button(
@@ -1244,6 +1583,17 @@ class AppRegistro:
         fila3 = tk.Frame(filtros_box, bg=BG_APP)
         fila3.pack(fill=tk.X)
 
+        ttk.Label(fila3, text="Mapa/Sitio:").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_filtro_mapa = tk.StringVar()
+        self.var_filtro_mapa.trace_add("write", lambda *_: self._refrescar_lista())
+        ttk.Entry(fila3, textvariable=self.var_filtro_mapa, width=16).pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_ver_mapa = ttk.Button(fila3, text="🗺 Ver mapa", style="Soft.TButton")
+        self.btn_ver_mapa.configure(
+            command=lambda b=self.btn_ver_mapa: self._abrir_visor_mapa_filtros(self._ultimos_pares_filtrados, b)
+        )
+        self.btn_ver_mapa.pack(side=tk.LEFT, padx=(0, 12))
+
         ttk.Label(fila3, text="Orden:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_orden_fecha = tk.StringVar(value="Más nuevo → Más antiguo")
         combo_orden = ttk.Combobox(
@@ -1251,7 +1601,7 @@ class AppRegistro:
             textvariable=self.var_orden_fecha,
             values=["Más nuevo → Más antiguo", "Más antiguo → Más nuevo"],
             state="readonly",
-            width=26,
+            width=22,
         )
         combo_orden.pack(side=tk.LEFT)
         combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
@@ -1288,6 +1638,7 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self._ultimos_pares_filtrados: list[tuple[int, dict[str, str]]] = []
 
     def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
         self._valor_previo_edad_form = None
@@ -1357,6 +1708,7 @@ class AppRegistro:
         self.var_filtro_rep.set("Todos")
         self.var_filtro_fotos.set("Todas")
         self.var_filtro_nota.set("Todas")
+        self.var_filtro_mapa.set("")
         self.var_fecha_desde.set("")
         self.var_fecha_hasta.set("")
         self._refrescar_lista()
@@ -1882,6 +2234,7 @@ class AppRegistro:
             or self.var_filtro_rep.get() != "Todos"
             or self.var_filtro_fotos.get() != "Todas"
             or self.var_filtro_nota.get() != "Todas"
+            or self.var_filtro_mapa.get().strip()
             or self.var_fecha_desde.get().strip()
             or self.var_fecha_hasta.get().strip()
         )
@@ -1891,6 +2244,12 @@ class AppRegistro:
         if texto:
             combinado = " ".join(reg.get(c, "") for c in COLUMNAS).lower()
             if texto not in combinado:
+                return False
+
+        mapa_filtro = self.var_filtro_mapa.get().strip().lower()
+        if mapa_filtro:
+            lugar_mapa = f"{reg.get('Lugar', '')} {reg.get('Mapa', '')}".lower()
+            if mapa_filtro not in lugar_mapa:
                 return False
 
         fecha_reg = parsear_fecha(reg.get("Fecha", ""))
@@ -2000,6 +2359,7 @@ class AppRegistro:
             return (0, f, idx)
 
         pares_filtrados.sort(key=clave_orden, reverse=descendente)
+        self._ultimos_pares_filtrados = pares_filtrados
 
         if not pares_filtrados:
             tk.Label(
@@ -2126,7 +2486,7 @@ class AppRegistro:
                 )
                 badge_ksf.pack(side=tk.LEFT, padx=(6, 0))
 
-            url_mapa_card = normalizar_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
+            url_mapa_card = self._resolver_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
             tiene_mapa = url_mapa_card.startswith(("http://", "https://"))
 
             sublinea = "  |  ".join(
@@ -2156,12 +2516,15 @@ class AppRegistro:
             right_actions = tk.Frame(card, bg=BG_CARD)
             right_actions.pack(side=tk.RIGHT, padx=(8, 0))
 
-            ttk.Button(
+            btn_ficha = ttk.Button(
                 right_actions,
                 text="Abrir ficha",
                 style="Soft.TButton",
-                command=lambda idx=indice_real: self._abrir_detalle(idx),
-            ).pack(pady=(0, 4))
+            )
+            btn_ficha.configure(
+                command=lambda idx=indice_real, b=btn_ficha: self._abrir_detalle(idx, None, b)
+            )
+            btn_ficha.pack(pady=(0, 4))
 
             ttk.Button(
                 right_actions,
@@ -2183,7 +2546,7 @@ class AppRegistro:
                     item.config(bg=BG_CARD)
 
             for w in [card, img_box, lbl_img, info, top_row, lbl_titulo, lbl_fot] + ([lbl_sub] if lbl_sub else []):
-                w.bind("<Button-1>", lambda _e, idx=indice_real: self._abrir_detalle(idx))
+                w.bind("<Button-1>", lambda _e, idx=indice_real, b=btn_ficha: self._abrir_detalle(idx, None, b))
                 w.bind("<Enter>", on_enter)
                 w.bind("<Leave>", on_leave)
 
@@ -2275,9 +2638,10 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("560x530")
+        ancho_ed, alto_ed = 560, 530
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
+        posicionar_ventana_en_clic(win_edit, ancho_ed, alto_ed, padre, centrar_en_puntero=True)
         win_edit.grab_set()
         win_edit.bind("<Escape>", lambda _e: win_edit.destroy())
 
@@ -2330,12 +2694,11 @@ class AppRegistro:
                     command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): convertir_edad_edit(v_ed, v_fe),
                 ).grid(row=idx, column=2, padx=(6, 0), pady=4)
             elif clave == "Fecha":
-                ttk.Button(
-                    frame,
-                    text="Calendario",
-                    style="Soft.TButton",
-                    command=lambda v=var: SelectorCalendario(win_edit, v),
-                ).grid(row=idx, column=2, padx=(6, 0), pady=4)
+                btn_cal_ed = ttk.Button(frame, text="Calendario", style="Soft.TButton")
+                btn_cal_ed.configure(
+                    command=lambda v=var, b=btn_cal_ed: SelectorCalendario(win_edit, v, b)
+                )
+                btn_cal_ed.grid(row=idx, column=2, padx=(6, 0), pady=4)
             elif clave == "Lugar":
                 btn_mapa_ed = ttk.Button(frame, text="📍 Mapa", style="Soft.TButton")
                 btn_mapa_ed.configure(
@@ -2524,23 +2887,71 @@ class AppRegistro:
         self._mostrar_toast(f"Foto desvinculada ({len(objetivos)} entrada(s))")
         self._abrir_detalle(indice, win_detalle)
 
-    def _abrir_detalle(self, indice: int, ventana_previa: tk.Toplevel | None = None) -> None:
+    def _abrir_detalle(
+        self,
+        indice: int,
+        ventana_previa: tk.Toplevel | None = None,
+        widget_origen: tk.Misc | None = None,
+    ) -> None:
+        mantener_geo = None
         if ventana_previa is not None and ventana_previa.winfo_exists():
+            mantener_geo = ventana_previa.geometry()
             ventana_previa.destroy()
 
         reg = self.registros[indice]
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
-        win.geometry("820x760")
+        win.minsize(420, 320)
         win.configure(bg=BG_APP)
         win.bind("<Escape>", lambda _e: win.destroy())
+
+        if mantener_geo:
+            win.geometry(mantener_geo)
+        else:
+            posicionar_ventana_en_clic(win, 780, 680, widget_origen, centrar_en_puntero=True)
+
+        # Barra inferior fija para no perder nunca los botones al achicar la ventana
+        acciones = tk.Frame(
+            win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=10
+        )
+        acciones.pack(side=tk.BOTTOM, fill=tk.X)
+
+        # Área desplazable con scrollbar y rueda del ratón
+        scroll_wrap = tk.Frame(win, bg=BG_APP)
+        scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        ficha_canvas = tk.Canvas(scroll_wrap, bg=BG_APP, highlightthickness=0)
+        ficha_sb = ttk.Scrollbar(scroll_wrap, orient=tk.VERTICAL, command=ficha_canvas.yview)
+        ficha_body = tk.Frame(ficha_canvas, bg=BG_APP)
+
+        ficha_body.bind(
+            "<Configure>",
+            lambda _e: ficha_canvas.configure(scrollregion=ficha_canvas.bbox("all")),
+        )
+        ficha_win_id = ficha_canvas.create_window((0, 0), window=ficha_body, anchor="nw")
+        ficha_canvas.bind(
+            "<Configure>",
+            lambda e: ficha_canvas.itemconfigure(ficha_win_id, width=e.width),
+        )
+        ficha_canvas.configure(yscrollcommand=ficha_sb.set)
+
+        ficha_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        ficha_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        def _scroll_ficha(event: tk.Event) -> None:
+            if ficha_canvas.winfo_exists():
+                ficha_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        ficha_canvas.bind("<MouseWheel>", _scroll_ficha)
+        ficha_body.bind("<MouseWheel>", _scroll_ficha)
 
         entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
         if len(entradas_mismo_id) > 1:
             hist_frame = tk.Frame(
-                win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8
+                ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8
             )
             hist_frame.pack(fill=tk.X, padx=14, pady=(12, 0))
+            hist_frame.bind("<MouseWheel>", _scroll_ficha)
 
             tk.Label(
                 hist_frame,
@@ -2586,8 +2997,9 @@ class AppRegistro:
                         command=lambda target_idx=idx_entry, parent_win=win: self._abrir_detalle(target_idx, parent_win),
                     ).pack(side=tk.RIGHT, padx=(6, 0))
 
-        top = tk.Frame(win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=12)
+        top = tk.Frame(ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=12)
         top.pack(fill=tk.X, padx=14, pady=(10, 0))
+        top.bind("<MouseWheel>", _scroll_ficha)
 
         campos_ficha = [
             ("ID_Persona", "ID_Persona"),
@@ -2596,7 +3008,7 @@ class AppRegistro:
             ("Edad", "Edad / Cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
-            ("Mapa", "Enlace mapa"),
+            ("Mapa", "Enlace / coords mapa"),
             ("Contacto", "Contacto"),
             ("Dato", "Dato"),
             ("Valoracion", "Valoración (1-10)"),
@@ -2648,7 +3060,7 @@ class AppRegistro:
                     row=row_idx, column=1, sticky=tk.W, pady=2
                 )
 
-        url_mapa_ficha = normalizar_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
+        url_mapa_ficha = self._resolver_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
         if url_mapa_ficha.startswith(("http://", "https://")):
             fila_boton_mapa = 6 if reg.get("Mapa") else 5
             ttk.Button(
@@ -2659,9 +3071,10 @@ class AppRegistro:
             ).grid(row=fila_boton_mapa, column=2, padx=10)
 
         gal_frame = tk.Frame(
-            win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
+            ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
         )
         gal_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
+        gal_frame.bind("<MouseWheel>", _scroll_ficha)
 
         tk.Label(
             gal_frame,
@@ -2733,9 +3146,6 @@ class AppRegistro:
                         idx_reg, r_foto, parent
                     ),
                 ).pack(side=tk.LEFT)
-
-        acciones = tk.Frame(win, bg=BG_APP, padx=14, pady=10)
-        acciones.pack(fill=tk.X)
 
         def anadir_mas_fotos():
             nuevas = filedialog.askopenfilenames(
