@@ -616,16 +616,105 @@ class AppRegistro:
     def _abrir_enlace_mapa(self, raw_url: str, padre: tk.Misc | None = None) -> None:
         url = normalizar_url_mapa(raw_url)
         if not url:
-            self._mostrar_toast("No hay enlace de mapa introducido", es_aviso=True)
+            self._mostrar_toast("No hay enlace de mapa guardado", es_aviso=True)
             return
         if not url.startswith(("http://", "https://")):
             messagebox.showwarning(
                 "Enlace no válido",
-                "Introduce un enlace completo (por ejemplo, de Google Maps) empezando por http:// o https://.",
+                "Introduce un enlace válido (por ejemplo, de Google Maps) empezando por http:// o https://.",
                 parent=padre or self.root,
             )
             return
         webbrowser.open(url)
+
+    def _abrir_popup_mapa(self, var_mapa: tk.StringVar, padre: tk.Misc) -> None:
+        pop = tk.Toplevel(padre)
+        pop.title("Enlace de mapa")
+        pop.geometry("430x165")
+        pop.resizable(False, False)
+        pop.configure(bg=BG_CARD)
+        pop.transient(padre.winfo_toplevel())
+        pop.grab_set()
+        pop.bind("<Escape>", lambda _e: pop.destroy())
+
+        box = tk.Frame(pop, bg=BG_CARD, padx=14, pady=12)
+        box.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            box,
+            text="Enlace de Google Maps (o URL del sitio):",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        var_temp = tk.StringVar(value=var_mapa.get().strip())
+        if not var_temp.get():
+            try:
+                clip = (self.root.clipboard_get() or "").strip()
+                posible = normalizar_url_mapa(clip)
+                if posible.startswith(("http://", "https://")):
+                    var_temp.set(posible)
+            except tk.TclError:
+                pass
+
+        fila_in = tk.Frame(box, bg=BG_CARD)
+        fila_in.pack(fill=tk.X, pady=(0, 10))
+
+        entry_url = ttk.Entry(fila_in, textvariable=var_temp)
+        entry_url.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        entry_url.focus_set()
+
+        def pegar_desde_portapapeles():
+            try:
+                txt = (self.root.clipboard_get() or "").strip()
+                if txt:
+                    var_temp.set(normalizar_url_mapa(txt))
+            except tk.TclError:
+                pass
+
+        ttk.Button(fila_in, text="Pegar", style="Soft.TButton", command=pegar_desde_portapapeles).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+
+        fila_acc = tk.Frame(box, bg=BG_CARD)
+        fila_acc.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def guardar_y_cerrar():
+            limpio = normalizar_url_mapa(var_temp.get())
+            var_mapa.set(limpio)
+            self._actualizar_aspecto_boton_mapa()
+            if limpio:
+                self._mostrar_toast("Enlace de mapa guardado en el registro")
+            else:
+                self._mostrar_toast("Enlace de mapa quitado")
+            pop.destroy()
+
+        def limpiar_y_cerrar():
+            var_mapa.set("")
+            self._actualizar_aspecto_boton_mapa()
+            self._mostrar_toast("Enlace de mapa quitado")
+            pop.destroy()
+
+        ttk.Button(fila_acc, text="Guardar", style="Accent.TButton", command=guardar_y_cerrar).pack(side=tk.LEFT)
+        ttk.Button(
+            fila_acc,
+            text="Abrir",
+            style="Soft.TButton",
+            command=lambda: self._abrir_enlace_mapa(var_temp.get(), pop),
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(fila_acc, text="Quitar", style="Soft.TButton", command=limpiar_y_cerrar).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(fila_acc, text="Cancelar", style="Soft.TButton", command=pop.destroy).pack(side=tk.RIGHT)
+
+        entry_url.bind("<Return>", lambda _e: guardar_y_cerrar())
+
+    def _actualizar_aspecto_boton_mapa(self) -> None:
+        if not hasattr(self, "btn_mapa_form"):
+            return
+        tiene = bool(normalizar_url_mapa(self.vars["Mapa"].get()))
+        self.btn_mapa_form.config(text="📍 Mapa ✓" if tiene else "📍 Mapa")
 
     def _configurar_estilos(self) -> None:
         style = ttk.Style(self.root)
@@ -793,14 +882,13 @@ class AppRegistro:
             top_form, text="ID nuevo", style="Soft.TButton", command=self._pedir_id_nuevo
         ).pack(side=tk.RIGHT)
 
-        self.vars: dict[str, tk.StringVar] = {}
+        self.vars: dict[str, tk.StringVar] = {"Mapa": tk.StringVar(value="")}
         campos_texto = [
             ("Nombre", "Nombre"),
             ("Ubicacion", "Ubicación (de dónde es)"),
             ("Edad", "Edad / año / cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
-            ("Mapa", "Enlace mapa (Google Maps)"),
             ("Contacto", "Contacto (tel, @insta...)"),
             ("Dato", "Dato / notas"),
         ]
@@ -890,13 +978,14 @@ class AppRegistro:
             command=lambda: SelectorCalendario(left_outer, self.vars["Fecha"]),
         ).grid(row=5, column=3, padx=(4, 0), pady=(0, 6))
 
-        # Enlace mapa -> fila 7
-        ttk.Button(
+        # Lugar (dónde se quedó) -> fila 6 con botón compacto de Mapa al lado
+        self.btn_mapa_form = ttk.Button(
             left_outer,
-            text="Abrir",
+            text="📍 Mapa",
             style="Soft.TButton",
-            command=lambda: self._abrir_enlace_mapa(self.vars["Mapa"].get(), left_outer),
-        ).grid(row=7, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
+            command=lambda: self._abrir_popup_mapa(self.vars["Mapa"], left_outer),
+        )
+        self.btn_mapa_form.grid(row=6, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
         fila_extra_1 = len(campos_texto) + 2
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(
@@ -1181,6 +1270,7 @@ class AppRegistro:
         finally:
             self._aplicando_sugerencia = False
 
+        self._actualizar_aspecto_boton_mapa()
         self.id_fijado = None
         self.forzar_nuevo_id = False
         self.coincidencia_actual = None
@@ -1211,6 +1301,7 @@ class AppRegistro:
         finally:
             self._aplicando_sugerencia = False
 
+        self._actualizar_aspecto_boton_mapa()
         self.sugerencias_frame.grid_remove()
         self._actualizar_etiqueta_id()
 
@@ -2003,7 +2094,7 @@ class AppRegistro:
             sublinea = "  |  ".join(
                 parte for parte in [
                     f"Quedada: {reg['Lugar']}" if reg.get("Lugar") else "",
-                    "Mapa guardado" if tiene_mapa else "",
+                    "📍 Mapa" if tiene_mapa else "",
                     reg.get("Contacto", ""),
                     reg.get("Dato", ""),
                 ]
@@ -2146,7 +2237,7 @@ class AppRegistro:
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
-        win_edit.geometry("580x570")
+        win_edit.geometry("560x530")
         win_edit.configure(bg=BG_CARD)
         win_edit.transient(padre)
         win_edit.grab_set()
@@ -2168,11 +2259,10 @@ class AppRegistro:
             ("Edad", "Edad / año / cumple"),
             ("Fecha", "Fecha"),
             ("Lugar", "Lugar (dónde se quedó)"),
-            ("Mapa", "Enlace mapa (Google Maps)"),
             ("Contacto", "Contacto"),
             ("Dato", "Dato / notas"),
         ]
-        vars_edit: dict[str, tk.StringVar] = {}
+        vars_edit: dict[str, tk.StringVar] = {"Mapa": tk.StringVar(value=reg.get("Mapa", ""))}
         estado_edad_edit = {"previo": None}
 
         def convertir_edad_edit(v_ed: tk.StringVar, v_fe: tk.StringVar | None):
@@ -2208,12 +2298,12 @@ class AppRegistro:
                     style="Soft.TButton",
                     command=lambda v=var: SelectorCalendario(win_edit, v),
                 ).grid(row=idx, column=2, padx=(6, 0), pady=4)
-            elif clave == "Mapa":
+            elif clave == "Lugar":
                 ttk.Button(
                     frame,
-                    text="Abrir",
+                    text="📍 Mapa",
                     style="Soft.TButton",
-                    command=lambda v=var: self._abrir_enlace_mapa(v.get(), win_edit),
+                    command=lambda v_m=vars_edit["Mapa"], parent=win_edit: self._abrir_popup_mapa(v_m, parent),
                 ).grid(row=idx, column=2, padx=(6, 0), pady=4)
 
         fila_val = len(campos_editables) + 1
