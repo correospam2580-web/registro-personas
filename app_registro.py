@@ -1437,6 +1437,121 @@ class AppRegistro:
                 max_num = max(max_num, int(m.group(1)))
         return f"PER-{max_num + 1:04d}"
 
+    def _clave_fecha_orden_id(self, fecha_txt: str) -> tuple[int, date]:
+        f = parsear_fecha(fecha_txt)
+        if f is None:
+            return (1, date.max)
+        return (0, f)
+
+    def _renumerar_ids_cronologicamente(self, renombrar_fotos: bool = True) -> dict[str, str]:
+        if not self.registros:
+            return {}
+
+        info_grupos: dict[str, dict[str, object]] = {}
+        for idx, reg in enumerate(self.registros):
+            pid_raw = (reg.get("ID_Persona") or "").strip().upper()
+            clave = pid_raw or f"__SIN_ID_{idx}"
+            clave_f = self._clave_fecha_orden_id(reg.get("Fecha", ""))
+
+            if clave not in info_grupos:
+                info_grupos[clave] = {"fecha_min": clave_f, "primer_idx": idx}
+            else:
+                if clave_f < info_grupos[clave]["fecha_min"]:
+                    info_grupos[clave]["fecha_min"] = clave_f
+
+        grupos_ordenados = sorted(
+            info_grupos.items(),
+            key=lambda kv: (kv[1]["fecha_min"], kv[1]["primer_idx"]),
+        )
+
+        mapa_viejo_a_nuevo: dict[str, str] = {}
+        for nuevo_num, (clave_ant, _meta) in enumerate(grupos_ordenados, start=1):
+            mapa_viejo_a_nuevo[clave_ant] = f"PER-{nuevo_num:04d}"
+
+        for idx, reg in enumerate(self.registros):
+            pid_raw = (reg.get("ID_Persona") or "").strip().upper()
+            clave = pid_raw or f"__SIN_ID_{idx}"
+            reg["ID_Persona"] = mapa_viejo_a_nuevo[clave]
+
+        if renombrar_fotos and FOTOS_DIR.exists():
+            cambios_id = {
+                re.sub(r"[^0-9A-Za-z]", "", k.upper()): re.sub(r"[^0-9A-Za-z]", "", v.upper())
+                for k, v in mapa_viejo_a_nuevo.items()
+                if not k.startswith("__SIN_ID_")
+                and re.sub(r"[^0-9A-Za-z]", "", k.upper()) != re.sub(r"[^0-9A-Za-z]", "", v.upper())
+            }
+
+            if cambios_id:
+                renombrados_archivo: dict[str, str] = {}
+                temporales: list[tuple[Path, Path]] = []
+
+                for archivo in list(FOTOS_DIR.iterdir()):
+                    if not archivo.is_file():
+                        continue
+                    m = re.match(r"^(PER\d+)(_.+)$", archivo.name, re.IGNORECASE)
+                    if not m:
+                        continue
+                    pref_viejo = m.group(1).upper()
+                    resto = m.group(2)
+                    pref_nuevo = cambios_id.get(pref_viejo)
+                    if not pref_nuevo:
+                        continue
+
+                    tmp_path = FOTOS_DIR / f"__tmp_{archivo.name}"
+                    final_path = FOTOS_DIR / f"{pref_nuevo}{resto}"
+                    archivo.rename(tmp_path)
+                    temporales.append((tmp_path, final_path))
+                    renombrados_archivo[f"fotos/{archivo.name}"] = f"fotos/{final_path.name}"
+
+                for tmp_path, final_path in temporales:
+                    if final_path.exists():
+                        stem = final_path.stem
+                        suf = final_path.suffix
+                        n = 2
+                        while (FOTOS_DIR / f"{stem}_dup{n}{suf}").exists():
+                            n += 1
+                        final_path = FOTOS_DIR / f"{stem}_dup{n}{suf}"
+                    tmp_path.rename(final_path)
+
+                if renombrados_archivo:
+                    for reg in self.registros:
+                        fotos_act = [p for p in (reg.get("Fotos") or "").split("|") if p]
+                        fotos_upd = [renombrados_archivo.get(p, p) for p in fotos_act]
+                        reg["Fotos"] = "|".join(fotos_upd)
+
+        return mapa_viejo_a_nuevo
+
+    def _reordenar_ids_manual_temporal(self) -> None:
+        if not self.registros:
+            self._mostrar_toast("No hay registros para reordenar", es_aviso=True)
+            return
+
+        confirmar = messagebox.askyesno(
+            "Reordenar IDs por fecha",
+            "Se va a crear una copia de seguridad automática y a renumerar todos los PER-XXXX "
+            "según la fecha más antigua de cada persona (renombrando también las fotos en fotos/).\n\n"
+            "¿Continuar?",
+        )
+        if not confirmar:
+            return
+
+        antes_ids = {
+            idx: (r.get("ID_Persona") or "").strip().upper()
+            for idx, r in enumerate(self.registros)
+        }
+        self._hacer_copia_seguridad(silenciosa=False)
+        mapa = self._renumerar_ids_cronologicamente(renombrar_fotos=True)
+        self._sobrescribir_csv()
+        self._cargar_registros()
+
+        cambios = sum(
+            1
+            for idx, r in enumerate(self.registros)
+            if antes_ids.get(idx) != (r.get("ID_Persona") or "").strip().upper()
+        )
+        total_personas = len({v for v in mapa.values()})
+        self._mostrar_toast(f"IDs reordenados ({total_personas} personas, {cambios} filas actualizadas)")
+
     def _actualizar_valores_filtro_id(self) -> None:
         ids_existentes = sorted(
             {
@@ -1470,6 +1585,11 @@ class AppRegistro:
         ttk.Button(
             header, text="Ajustes", style="Soft.TButton", command=self._abrir_ajustes
         ).pack(side=tk.RIGHT, padx=(4, 12), pady=9)
+
+        # Botón temporal para reordenar IDs cronológicamente una vez
+        ttk.Button(
+            header, text="Reordenar IDs (temp)", style="Soft.TButton", command=self._reordenar_ids_manual_temporal
+        ).pack(side=tk.RIGHT, padx=4, pady=9)
 
         ttk.Button(
             header, text="Copia de seguridad", style="Soft.TButton", command=lambda: self._hacer_copia_seguridad(silenciosa=False)
@@ -1645,7 +1765,12 @@ class AppRegistro:
                 entry.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
             elif clave == "Lugar":
                 self.entry_lugar_form = entry
-                entry.bind("<KeyRelease>", lambda e: self._al_escribir_lugar_form(desde_teclado=True) if e.keysym not in {"Return", "Escape", "Down", "Up", "Tab"} else None)
+                entry.bind(
+                    "<KeyRelease>",
+                    lambda e: self._al_escribir_lugar_form(desde_teclado=True)
+                    if e.keysym not in {"Return", "Escape", "Down", "Up", "Tab"}
+                    else None,
+                )
                 entry.bind("<Down>", self._enfocar_sugerencias_lugar)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_lugar_frame.grid_remove())
 
@@ -2485,14 +2610,16 @@ class AppRegistro:
             "Fotos": "|".join(fotos_guardadas),
         }
 
-        with open(CSV_FILE, mode="a", newline="", encoding="utf-8-sig") as f:
-            writer = csv.DictWriter(f, fieldnames=COLUMNAS, delimiter=";")
-            writer.writerow(fila)
+        self._hacer_copia_seguridad(silenciosa=True)
+        self.registros.append(fila)
+        mapa_ids = self._renumerar_ids_cronologicamente(renombrar_fotos=True)
+        id_asignado = mapa_ids.get(id_persona, id_persona)
+        self._sobrescribir_csv()
 
         self._limpiar_formulario(enfocar_nombre=True)
         self._cargar_registros()
         self.canvas.yview_moveto(0.0)
-        self._mostrar_toast(f"Guardado: {nombre} ({id_persona})")
+        self._mostrar_toast(f"Guardado: {nombre} ({id_asignado})")
 
     def _cargar_registros(self) -> None:
         self._asegurar_csv()
@@ -3224,6 +3351,7 @@ class AppRegistro:
 
             ubicacion_anterior = reg.get("Ubicacion", "")
             edad_anterior = reg.get("Edad", "")
+            fecha_anterior = reg.get("Fecha", "")
             contacto_anterior = reg.get("Contacto", "")
 
             edad_limpia, fecha_limpia = self._normalizar_y_validar_edad_fecha(
@@ -3274,7 +3402,13 @@ class AppRegistro:
                                 r_otra["Contacto"] = reg["Contacto"]
                             sincronizadas += 1
 
+            cambio_fecha = reg["Fecha"] != fecha_anterior
+            if cambio_fecha:
+                self._hacer_copia_seguridad(silenciosa=True)
+                self._renumerar_ids_cronologicamente(renombrar_fotos=True)
+
             self._sobrescribir_csv()
+            self._actualizar_valores_filtro_id()
             self._refrescar_lista()
             msg = "Cambios guardados"
             if sincronizadas:
