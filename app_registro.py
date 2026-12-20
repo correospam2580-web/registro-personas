@@ -1,15 +1,17 @@
 import calendar
 import csv
 import json
+import os
 import re
 import shutil
 import sys
 import tempfile
 import tkinter as tk
+import uuid
+import webbrowser
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-import webbrowser
 
 try:
     from PIL import Image, ImageGrab, ImageOps, ImageTk
@@ -71,11 +73,14 @@ def normalizar_url_mapa(valor: str) -> str:
     txt = (valor or "").strip()
     if not txt:
         return ""
+    lower = txt.lower()
+    if lower.startswith(("javascript:", "data:", "file:", "vbscript:")):
+        return ""
     if txt.startswith(("http://", "https://")):
         return txt
-    if txt.startswith(("www.", "maps.google.", "goo.gl/maps", "maps.app.goo.gl")):
+    if re.match(r"^(www\.|maps\.google\.|goo\.gl/maps|maps\.app\.goo\.gl)", lower):
         return f"https://{txt}"
-    return txt
+    return ""
 
 
 def extraer_coordenadas_texto(texto: str) -> tuple[float, float] | None:
@@ -102,6 +107,23 @@ def formatear_coordenadas(coords: tuple[float, float] | None) -> str:
     if coords is None:
         return ""
     return f"{coords[0]:.6f}, {coords[1]:.6f}"
+
+
+def resolver_ruta_foto_segura(ruta_relativa: str) -> Path | None:
+    raw = (ruta_relativa or "").strip().replace("\\", "/")
+    if not raw:
+        return None
+    p_rel = Path(raw)
+    if p_rel.is_absolute() or ".." in p_rel.parts:
+        return None
+    base_res = BASE_DIR.resolve()
+    fotos_res = FOTOS_DIR.resolve()
+    objetivo = (base_res / p_rel).resolve()
+    try:
+        objetivo.relative_to(fotos_res)
+    except ValueError:
+        return None
+    return objetivo
 
 
 def parsear_fecha(valor: str) -> date | None:
@@ -548,6 +570,7 @@ class AppRegistro:
 
         self.ajustes = self._cargar_ajustes()
         self.registros: list[dict[str, str]] = []
+        self._conteo_por_id: dict[str, int] = {}
         self.fotos_pendientes: list[Path] = []
         self._archivos_temporales: list[Path] = []
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
@@ -561,9 +584,13 @@ class AppRegistro:
         self.forzar_nuevo_id: bool = False
         self._aplicando_sugerencia: bool = False
         self._toast_after_id: str | None = None
+        self._debounce_lista_id: str | None = None
+        self._debounce_nombre_id: str | None = None
+        self._debounce_lugar_id: str | None = None
         self._ultimo_hash_backup: str = ""
         self._valor_previo_edad_form: str | None = None
         self.entry_nombre: ttk.Entry | None = None
+        self._ultimos_registros_filtrados: list[dict[str, str]] = []
 
         self._configurar_estilos()
         self._construir_interfaz()
@@ -571,6 +598,60 @@ class AppRegistro:
         self.root.protocol("WM_DELETE_WINDOW", self._al_cerrar)
         self.root.bind_all("<Control-s>", lambda _e: self._guardar_registro())
         self.root.bind_all("<Control-S>", lambda _e: self._guardar_registro())
+
+    def _buscar_registro_por_row_id(self, row_id: str | None) -> dict[str, str] | None:
+        if not row_id:
+            return None
+        return next((r for r in self.registros if r.get("_row_id") == row_id), None)
+
+    def _invalidar_cache_conteo(self) -> None:
+        conteo: dict[str, int] = {}
+        for r in self.registros:
+            pid = (r.get("ID_Persona") or "").strip().upper()
+            if pid:
+                conteo[pid] = conteo.get(pid, 0) + 1
+        self._conteo_por_id = conteo
+
+    def _programar_refresco_lista(self, delay_ms: int = 120) -> None:
+        if self._debounce_lista_id:
+            self.root.after_cancel(self._debounce_lista_id)
+        self._debounce_lista_id = self.root.after(delay_ms, self._refrescar_lista_debounced)
+
+    def _refrescar_lista_debounced(self) -> None:
+        self._debounce_lista_id = None
+        self._refrescar_lista()
+
+    def _programar_coincidencia_nombre(self, delay_ms: int = 120) -> None:
+        if self._aplicando_sugerencia:
+            return
+        if self._debounce_nombre_id:
+            self.root.after_cancel(self._debounce_nombre_id)
+        self._debounce_nombre_id = self.root.after(delay_ms, self._comprobar_coincidencia_debounced)
+
+    def _comprobar_coincidencia_debounced(self) -> None:
+        self._debounce_nombre_id = None
+        self._comprobar_coincidencia()
+
+    def _programar_sugerencias_lugar(self, delay_ms: int = 120) -> None:
+        if self._aplicando_sugerencia:
+            return
+        if self._debounce_lugar_id:
+            self.root.after_cancel(self._debounce_lugar_id)
+        self._debounce_lugar_id = self.root.after(delay_ms, self._al_escribir_lugar_form_debounced)
+
+    def _al_escribir_lugar_form_debounced(self) -> None:
+        self._debounce_lugar_id = None
+        self._al_escribir_lugar_form(desde_teclado=True)
+
+    def _cancelar_timers_pendientes(self) -> None:
+        for attr in ("_toast_after_id", "_debounce_lista_id", "_debounce_nombre_id", "_debounce_lugar_id"):
+            tid = getattr(self, attr, None)
+            if tid:
+                try:
+                    self.root.after_cancel(tid)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
 
     def _cargar_ajustes(self) -> dict[str, str]:
         por_defecto = {"estilo_sugerencia": "completa"}
@@ -589,8 +670,19 @@ class AppRegistro:
 
     def _guardar_ajustes(self) -> None:
         try:
-            with open(AJUSTES_FILE, mode="w", encoding="utf-8") as f:
-                json.dump(self.ajustes, f, indent=2, ensure_ascii=False)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=BASE_DIR,
+                prefix=".ajustes_",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                json.dump(self.ajustes, tmp, indent=2, ensure_ascii=False)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp_path = Path(tmp.name)
+            os.replace(tmp_path, AJUSTES_FILE)
         except Exception as exc:
             self._mostrar_toast(f"No se pudieron guardar los ajustes: {exc}", es_aviso=True)
 
@@ -617,21 +709,19 @@ class AppRegistro:
 
         estilo_var = tk.StringVar(value=self.ajustes.get("estilo_sugerencia", "completa"))
 
-        rb_completa = ttk.Radiobutton(
+        ttk.Radiobutton(
             box,
             text="Completa:  Dani Granada (PER-0012)  ·  2006  ·  @dani_gr  ·  3 reg.",
             variable=estilo_var,
             value="completa",
-        )
-        rb_completa.pack(anchor=tk.W, pady=(0, 6))
+        ).pack(anchor=tk.W, pady=(0, 6))
 
-        rb_corta = ttk.Radiobutton(
+        ttk.Radiobutton(
             box,
             text="Corta:  Dani Granada · (PER-0012) · @dani_gr",
             variable=estilo_var,
             value="corta",
-        )
-        rb_corta.pack(anchor=tk.W, pady=(0, 14))
+        ).pack(anchor=tk.W, pady=(0, 14))
 
         def aplicar_y_cerrar():
             self.ajustes["estilo_sugerencia"] = estilo_var.get()
@@ -691,7 +781,7 @@ class AppRegistro:
             nom_raw = (reg.get("Nombre") or "").strip()
             ubi_raw = (reg.get("Ubicacion") or "").strip()
             pid_raw = (reg.get("ID_Persona") or "").strip().upper()
-            mapa_raw = (reg.get("Mapa") or "").strip()
+            mapa_raw = normalizar_url_mapa(reg.get("Mapa") or "")
             notas_raw = (reg.get("Notas_Ubicacion") or "").strip()
 
             lugar_norm = normalizar_texto(lugar_raw)
@@ -819,7 +909,7 @@ class AppRegistro:
         if not item:
             return
         lugar_s = item.get("lugar", "")
-        mapa_s = item.get("mapa", "")
+        mapa_s = normalizar_url_mapa(item.get("mapa", ""))
         notas_s = item.get("notas", "")
         nom_s = item.get("nombre", "")
 
@@ -869,7 +959,7 @@ class AppRegistro:
         coords = extraer_coordenadas_texto(raw_coords) or extraer_coordenadas_texto(raw_url)
         if coords is not None:
             return f"https://www.google.com/maps?q={coords[0]:.6f},{coords[1]:.6f}"
-        return url
+        return ""
 
     def _abrir_enlace_mapa(self, raw_url: str, padre: tk.Misc | None = None, raw_coords: str = "") -> None:
         url = self._resolver_url_mapa(raw_url, raw_coords)
@@ -961,7 +1051,9 @@ class AppRegistro:
             try:
                 txt = (self.root.clipboard_get() or "").strip()
                 if txt:
-                    var_url.set(normalizar_url_mapa(txt))
+                    u_norm = normalizar_url_mapa(txt)
+                    if u_norm:
+                        var_url.set(u_norm)
                     c_found = extraer_coordenadas_texto(txt)
                     if c_found and not var_coords.get().strip():
                         var_coords.set(formatear_coordenadas(c_found))
@@ -1046,6 +1138,14 @@ class AppRegistro:
                     parent=pop,
                 )
                 return
+            u_raw = var_url.get().strip()
+            if u_raw and not normalizar_url_mapa(u_raw):
+                messagebox.showwarning(
+                    "URL no válida",
+                    "Solo se admiten enlaces http(s) o coordenadas válidas.",
+                    parent=pop,
+                )
+                return
             valor_final, tiene_mapa = componer_valor_mapa()
             notas_limpias = re.sub(r"\s*\n+\s*", " · ", txt_notas.get("1.0", tk.END).strip())
             lugar_limpio = limpiar_etiqueta_lugar(var_lugar_pop.get())
@@ -1116,7 +1216,7 @@ class AppRegistro:
         )
 
     def _abrir_visor_mapa_filtros(
-        self, pares_filtrados: list[tuple[int, dict[str, str]]], widget_boton: tk.Misc | None = None
+        self, registros_filtrados: list[dict[str, str]], widget_boton: tk.Misc | None = None
     ) -> None:
         win_map = tk.Toplevel(self.root)
         win_map.title("Mapa de sitios y registros")
@@ -1127,7 +1227,8 @@ class AppRegistro:
         win_map.bind("<Escape>", lambda _e: win_map.destroy())
 
         grupos: dict[str, dict[str, object]] = {}
-        for idx_real, reg in pares_filtrados:
+        for reg in registros_filtrados:
+            row_id = reg.get("_row_id", "")
             lugar_txt = limpiar_etiqueta_lugar(reg.get("Lugar") or "")
             mapa_txt = (reg.get("Mapa") or "").strip()
             coords = self._extraer_coordenadas_registro(reg)
@@ -1149,7 +1250,7 @@ class AppRegistro:
                 g["url"] = self._resolver_url_mapa(mapa_txt, formatear_coordenadas(coords))
             cast_items = g["items"]
             assert isinstance(cast_items, list)
-            cast_items.append((idx_real, reg))
+            cast_items.append((row_id, reg))
 
         top_bar = tk.Frame(win_map, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8)
         top_bar.pack(fill=tk.X, padx=12, pady=(10, 6))
@@ -1228,7 +1329,7 @@ class AppRegistro:
             )
             entries = list(g["items"]) if isinstance(g["items"], list) else []
             estado_sel["entries"] = entries
-            for _idx_r, r_item in entries:
+            for _rid, r_item in entries:
                 nom_p = r_item.get("Nombre") or "Sin nombre"
                 fec_p = r_item.get("Fecha") or ""
                 pid_p = r_item.get("ID_Persona") or ""
@@ -1254,8 +1355,8 @@ class AppRegistro:
             sel = lista_personas.curselection()
             pos = sel[0] if sel else 0
             if 0 <= pos < len(entries):
-                idx_real, _reg_item = entries[pos]
-                self._abrir_detalle(idx_real, None, win_map)
+                rid, _reg_item = entries[pos]
+                self._abrir_detalle(rid, win_map)
 
         def abrir_en_google_grupo() -> None:
             g = estado_sel["grupo"]
@@ -1424,9 +1525,7 @@ class AppRegistro:
 
     def _asegurar_csv(self) -> None:
         if not CSV_FILE.exists():
-            with open(CSV_FILE, mode="w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.DictWriter(f, fieldnames=COLUMNAS, delimiter=";")
-                writer.writeheader()
+            self._sobrescribir_csv()
 
     def _siguiente_id_persona(self) -> str:
         max_num = 0
@@ -1519,6 +1618,7 @@ class AppRegistro:
                         fotos_upd = [renombrados_archivo.get(p, p) for p in fotos_act]
                         reg["Fotos"] = "|".join(fotos_upd)
 
+        self._invalidar_cache_conteo()
         return mapa_viejo_a_nuevo
 
     def _reordenar_ids_manual_temporal(self) -> None:
@@ -1536,8 +1636,8 @@ class AppRegistro:
             return
 
         antes_ids = {
-            idx: (r.get("ID_Persona") or "").strip().upper()
-            for idx, r in enumerate(self.registros)
+            r.get("_row_id", ""): (r.get("ID_Persona") or "").strip().upper()
+            for r in self.registros
         }
         self._hacer_copia_seguridad(silenciosa=False)
         mapa = self._renumerar_ids_cronologicamente(renombrar_fotos=True)
@@ -1546,20 +1646,14 @@ class AppRegistro:
 
         cambios = sum(
             1
-            for idx, r in enumerate(self.registros)
-            if antes_ids.get(idx) != (r.get("ID_Persona") or "").strip().upper()
+            for r in self.registros
+            if antes_ids.get(r.get("_row_id", "")) != (r.get("ID_Persona") or "").strip().upper()
         )
-        total_personas = len({v for v in mapa.values()})
+        total_personas = len(set(mapa.values()))
         self._mostrar_toast(f"IDs reordenados ({total_personas} personas, {cambios} filas actualizadas)")
 
     def _actualizar_valores_filtro_id(self) -> None:
-        ids_existentes = sorted(
-            {
-                (r.get("ID_Persona") or "").strip().upper()
-                for r in self.registros
-                if (r.get("ID_Persona") or "").strip()
-            }
-        )
+        ids_existentes = sorted(self._conteo_por_id.keys())
         actual = self.var_filtro_id.get() if hasattr(self, "var_filtro_id") else "Todos"
         opciones = ["Todos", "Solo repetidos (> 1 reg.)"] + ids_existentes
         if hasattr(self, "combo_filtro_id"):
@@ -1586,7 +1680,6 @@ class AppRegistro:
             header, text="Ajustes", style="Soft.TButton", command=self._abrir_ajustes
         ).pack(side=tk.RIGHT, padx=(4, 12), pady=9)
 
-        # Botón temporal para reordenar IDs cronológicamente una vez
         ttk.Button(
             header, text="Reordenar IDs (temp)", style="Soft.TButton", command=self._reordenar_ids_manual_temporal
         ).pack(side=tk.RIGHT, padx=4, pady=9)
@@ -1650,7 +1743,6 @@ class AppRegistro:
             ("Dato", "Dato / notas"),
         ]
 
-        # Fila 2 reservada para sugerencias de nombre justo debajo del campo Nombre
         self.sugerencias_frame = tk.Frame(
             left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=6
         )
@@ -1692,7 +1784,6 @@ class AppRegistro:
         self.listbox_sugerencias.bind("<Return>", lambda _e: self._seleccionar_sugerencia_activa())
         self.listbox_sugerencias.bind("<Escape>", lambda _e: self.sugerencias_frame.grid_remove())
 
-        # Fila 7 reservada para sugerencias vivas de Lugar justo debajo del campo Lugar (fila 6)
         self.sugerencias_lugar_frame = tk.Frame(
             left_outer, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=6
         )
@@ -1754,7 +1845,7 @@ class AppRegistro:
             if clave == "Fecha":
                 var.set(formatear_fecha_visible())
             if clave == "Nombre":
-                var.trace_add("write", lambda *_: self._comprobar_coincidencia())
+                var.trace_add("write", lambda *_: self._programar_coincidencia_nombre(120))
             self.vars[clave] = var
 
             entry = ttk.Entry(left_outer, textvariable=var, width=26)
@@ -1767,14 +1858,13 @@ class AppRegistro:
                 self.entry_lugar_form = entry
                 entry.bind(
                     "<KeyRelease>",
-                    lambda e: self._al_escribir_lugar_form(desde_teclado=True)
+                    lambda e: self._programar_sugerencias_lugar(120)
                     if e.keysym not in {"Return", "Escape", "Down", "Up", "Tab"}
                     else None,
                 )
                 entry.bind("<Down>", self._enfocar_sugerencias_lugar)
                 entry.bind("<Escape>", lambda _e: self.sugerencias_lugar_frame.grid_remove())
 
-        # Edad/Año/Cumple -> fila 4
         ttk.Button(
             left_outer,
             text="Edad ↔ Año",
@@ -1782,7 +1872,6 @@ class AppRegistro:
             command=self._convertir_campo_edad_anio_form,
         ).grid(row=4, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
-        # Fecha -> fila 5
         ttk.Button(
             left_outer,
             text="Hoy",
@@ -1791,22 +1880,13 @@ class AppRegistro:
             command=lambda: self.vars["Fecha"].set(formatear_fecha_visible()),
         ).grid(row=5, column=2, padx=(4, 0), pady=(0, 6))
 
-        btn_cal_form = ttk.Button(
-            left_outer,
-            text="Calendario",
-            style="Soft.TButton",
-        )
+        btn_cal_form = ttk.Button(left_outer, text="Calendario", style="Soft.TButton")
         btn_cal_form.configure(
             command=lambda b=btn_cal_form: SelectorCalendario(left_outer, self.vars["Fecha"], b)
         )
         btn_cal_form.grid(row=5, column=3, padx=(4, 0), pady=(0, 6))
 
-        # Lugar (dónde se quedó) -> fila 6 con botón compacto de Mapa al lado
-        self.btn_mapa_form = ttk.Button(
-            left_outer,
-            text="📍 Mapa",
-            style="Soft.TButton",
-        )
+        self.btn_mapa_form = ttk.Button(left_outer, text="📍 Mapa", style="Soft.TButton")
         self.btn_mapa_form.configure(
             command=lambda: self._abrir_popup_mapa(
                 self.vars["Mapa"],
@@ -1871,11 +1951,7 @@ class AppRegistro:
         fila_s.pack(anchor=tk.W, pady=(3, 0))
         ttk.Checkbutton(fila_s, text="S", variable=self.var_s).pack(side=tk.LEFT)
         combo_s = ttk.Combobox(
-            fila_s,
-            textvariable=self.var_s_sub,
-            values=["S", "SH", "SM"],
-            state="readonly",
-            width=6,
+            fila_s, textvariable=self.var_s_sub, values=["S", "SH", "SM"], state="readonly", width=6
         )
         combo_s.pack(side=tk.LEFT, padx=(6, 0))
         combo_s.bind("<<ComboboxSelected>>", lambda _e: self.var_s.set(True))
@@ -1884,11 +1960,7 @@ class AppRegistro:
         fila_f.pack(anchor=tk.W, pady=(3, 0))
         ttk.Checkbutton(fila_f, text="F", variable=self.var_f).pack(side=tk.LEFT)
         combo_f = ttk.Combobox(
-            fila_f,
-            textvariable=self.var_f_sub,
-            values=["F", "FM", "FH"],
-            state="readonly",
-            width=6,
+            fila_f, textvariable=self.var_f_sub, values=["F", "FM", "FH"], state="readonly", width=6
         )
         combo_f.pack(side=tk.LEFT, padx=(6, 0))
         combo_f.bind("<<ComboboxSelected>>", lambda _e: self.var_f.set(True))
@@ -1900,15 +1972,9 @@ class AppRegistro:
         fotos_btn_frame = tk.Frame(left_outer, bg=BG_CARD)
         fotos_btn_frame.grid(row=fila_fotos, column=1, columnspan=3, sticky=tk.EW, pady=(2, 6))
 
-        ttk.Button(
-            fotos_btn_frame, text="+ Añadir...", style="Soft.TButton", command=self._seleccionar_fotos
-        ).pack(side=tk.LEFT)
-        ttk.Button(
-            fotos_btn_frame, text="Pegar foto", style="Soft.TButton", command=self._pegar_foto_portapapeles
-        ).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(
-            fotos_btn_frame, text="Quitar todas", style="Soft.TButton", command=self._limpiar_fotos_pendientes
-        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(fotos_btn_frame, text="+ Añadir...", style="Soft.TButton", command=self._seleccionar_fotos).pack(side=tk.LEFT)
+        ttk.Button(fotos_btn_frame, text="Pegar foto", style="Soft.TButton", command=self._pegar_foto_portapapeles).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(fotos_btn_frame, text="Quitar todas", style="Soft.TButton", command=self._limpiar_fotos_pendientes).pack(side=tk.LEFT, padx=(6, 0))
 
         self.preview_fotos_frame = tk.Frame(left_outer, bg=BG_CARD)
         self.preview_fotos_frame.grid(row=fila_fotos + 1, column=0, columnspan=4, sticky=tk.EW, pady=(2, 8))
@@ -1927,7 +1993,7 @@ class AppRegistro:
 
         left_outer.columnconfigure(1, weight=1)
 
-        # Panel derecho: filtros modernos y lista de tarjetas
+        # Panel derecho: filtros y lista
         right_outer = tk.Frame(
             main_pane, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=12
         )
@@ -1941,12 +2007,12 @@ class AppRegistro:
 
         ttk.Label(fila1, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
-        self.var_buscar.trace_add("write", lambda *_: self._refrescar_lista())
+        self.var_buscar.trace_add("write", lambda *_: self._programar_refresco_lista(120))
         ttk.Entry(fila1, textvariable=self.var_buscar, width=16).pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(fila1, text="Edad/Año:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_edad = tk.StringVar()
-        self.var_filtro_edad.trace_add("write", lambda *_: self._refrescar_lista())
+        self.var_filtro_edad.trace_add("write", lambda *_: self._programar_refresco_lista(120))
         ttk.Entry(fila1, textvariable=self.var_filtro_edad, width=12).pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(fila1, text="ID / Repetidos:").pack(side=tk.LEFT, padx=(0, 4))
@@ -1967,17 +2033,8 @@ class AppRegistro:
             fila1,
             textvariable=self.var_filtro_ksf,
             values=[
-                "Todos",
-                "Sin KSF",
-                "Contiene K",
-                "Contiene S (S/SH/SM)",
-                "S",
-                "SH",
-                "SM",
-                "Contiene F (F/FM/FH)",
-                "F",
-                "FM",
-                "FH",
+                "Todos", "Sin KSF", "Contiene K", "Contiene S (S/SH/SM)",
+                "S", "SH", "SM", "Contiene F (F/FM/FH)", "F", "FM", "FH",
             ],
             state="readonly",
             width=16,
@@ -1990,48 +2047,30 @@ class AppRegistro:
 
         ttk.Label(fila2, text="Repetirías:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_rep = tk.StringVar(value="Todos")
-        combo_rep = ttk.Combobox(
-            fila2,
-            textvariable=self.var_filtro_rep,
-            values=["Todos", "Sí", "No", "Quizás"],
-            state="readonly",
-            width=9,
-        )
+        combo_rep = ttk.Combobox(fila2, textvariable=self.var_filtro_rep, values=["Todos", "Sí", "No", "Quizás"], state="readonly", width=9)
         combo_rep.pack(side=tk.LEFT, padx=(0, 8))
         combo_rep.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Label(fila2, text="Fotos:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_fotos = tk.StringVar(value="Todas")
-        combo_fotos = ttk.Combobox(
-            fila2,
-            textvariable=self.var_filtro_fotos,
-            values=["Todas", "Con foto", "Sin foto"],
-            state="readonly",
-            width=9,
-        )
+        combo_fotos = ttk.Combobox(fila2, textvariable=self.var_filtro_fotos, values=["Todas", "Con foto", "Sin foto"], state="readonly", width=9)
         combo_fotos.pack(side=tk.LEFT, padx=(0, 8))
         combo_fotos.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Label(fila2, text="Nota:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_nota = tk.StringVar(value="Todas")
-        combo_nota = ttk.Combobox(
-            fila2,
-            textvariable=self.var_filtro_nota,
-            values=["Todas", "7+", "8+", "9+"],
-            state="readonly",
-            width=6,
-        )
+        combo_nota = ttk.Combobox(fila2, textvariable=self.var_filtro_nota, values=["Todas", "7+", "8+", "9+"], state="readonly", width=6)
         combo_nota.pack(side=tk.LEFT, padx=(0, 10))
         combo_nota.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
         ttk.Label(fila2, text="Desde:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_desde = tk.StringVar()
-        self.var_fecha_desde.trace_add("write", lambda *_: self._refrescar_lista())
+        self.var_fecha_desde.trace_add("write", lambda *_: self._programar_refresco_lista(120))
         ttk.Entry(fila2, textvariable=self.var_fecha_desde, width=11).pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(fila2, text="Hasta:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_hasta = tk.StringVar()
-        self.var_fecha_hasta.trace_add("write", lambda *_: self._refrescar_lista())
+        self.var_fecha_hasta.trace_add("write", lambda *_: self._programar_refresco_lista(120))
         ttk.Entry(fila2, textvariable=self.var_fecha_hasta, width=11).pack(side=tk.LEFT)
 
         fila3 = tk.Frame(filtros_box, bg=BG_APP)
@@ -2039,12 +2078,12 @@ class AppRegistro:
 
         ttk.Label(fila3, text="Mapa/Sitio:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_mapa = tk.StringVar()
-        self.var_filtro_mapa.trace_add("write", lambda *_: self._refrescar_lista())
+        self.var_filtro_mapa.trace_add("write", lambda *_: self._programar_refresco_lista(120))
         ttk.Entry(fila3, textvariable=self.var_filtro_mapa, width=16).pack(side=tk.LEFT, padx=(0, 6))
 
         self.btn_ver_mapa = ttk.Button(fila3, text="🗺 Ver mapa", style="Soft.TButton")
         self.btn_ver_mapa.configure(
-            command=lambda b=self.btn_ver_mapa: self._abrir_visor_mapa_filtros(self._ultimos_pares_filtrados, b)
+            command=lambda b=self.btn_ver_mapa: self._abrir_visor_mapa_filtros(self._ultimos_registros_filtrados, b)
         )
         self.btn_ver_mapa.pack(side=tk.LEFT, padx=(0, 12))
 
@@ -2060,9 +2099,7 @@ class AppRegistro:
         combo_orden.pack(side=tk.LEFT)
         combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
 
-        ttk.Button(
-            fila3, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros
-        ).pack(side=tk.RIGHT)
+        ttk.Button(fila3, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros).pack(side=tk.RIGHT)
 
         fila_res = tk.Frame(right_outer, bg=BG_CARD)
         fila_res.pack(fill=tk.X, pady=(0, 6))
@@ -2078,15 +2115,9 @@ class AppRegistro:
         scrollbar = ttk.Scrollbar(canvas_container, orient=tk.VERTICAL, command=self.canvas.yview)
         self.lista_inner = tk.Frame(self.canvas, bg=BG_CARD)
 
-        self.lista_inner.bind(
-            "<Configure>",
-            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
-        )
+        self.lista_inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self._canvas_window_id = self.canvas.create_window((0, 0), window=self.lista_inner, anchor="nw")
-        self.canvas.bind(
-            "<Configure>",
-            lambda e: self.canvas.itemconfigure(self._canvas_window_id, width=e.width),
-        )
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._canvas_window_id, width=e.width))
         self.canvas.configure(yscrollcommand=scrollbar.set)
 
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -2094,17 +2125,15 @@ class AppRegistro:
 
         self._canvases_desplazables = [(self.root, self.canvas)]
         self.root.bind_all("<MouseWheel>", self._on_mousewheel_global, add="+")
-        self._ultimos_pares_filtrados: list[tuple[int, dict[str, str]]] = []
+        self.root.bind_all("<Button-4>", lambda e: self._desplazar_canvas_linux(e, -1), add="+")
+        self.root.bind_all("<Button-5>", lambda e: self._desplazar_canvas_linux(e, 1), add="+")
 
     def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
         self._valor_previo_edad_form = None
         self._aplicando_sugerencia = True
         try:
             for k, var in self.vars.items():
-                if k == "Fecha":
-                    var.set(formatear_fecha_visible())
-                else:
-                    var.set("")
+                var.set(formatear_fecha_visible() if k == "Fecha" else "")
             self.var_valoracion.set("")
             self.var_repetirias.set("")
             self.var_k.set(False)
@@ -2136,14 +2165,9 @@ class AppRegistro:
             if pid:
                 self.id_fijado = pid
                 self.forzar_nuevo_id = False
-            if reg.get("Nombre"):
-                self.vars["Nombre"].set(reg["Nombre"])
-            if reg.get("Ubicacion"):
-                self.vars["Ubicacion"].set(reg["Ubicacion"])
-            if reg.get("Edad"):
-                self.vars["Edad"].set(reg["Edad"])
-            if reg.get("Contacto"):
-                self.vars["Contacto"].set(reg["Contacto"])
+            for campo in ("Nombre", "Ubicacion", "Edad", "Contacto"):
+                if reg.get(campo):
+                    self.vars[campo].set(reg[campo])
             self.vars["Fecha"].set(formatear_fecha_visible())
         finally:
             self._aplicando_sugerencia = False
@@ -2219,6 +2243,7 @@ class AppRegistro:
 
     def _al_cerrar(self) -> None:
         try:
+            self._cancelar_timers_pendientes()
             self._hacer_copia_seguridad(silenciosa=True)
             self._limpiar_temporales()
         finally:
@@ -2257,19 +2282,8 @@ class AppRegistro:
 
             clave = pid or r_nom
             if clave not in agrupado:
-                score = 0
-                if r_nom == n_q:
-                    score = 100
-                elif r_nom.startswith(n_q):
-                    score = 60
-                else:
-                    score = 35
-
-                agrupado[clave] = {
-                    "reg": reg,
-                    "count": 1,
-                    "score": score,
-                }
+                score = 100 if r_nom == n_q else (60 if r_nom.startswith(n_q) else 35)
+                agrupado[clave] = {"reg": reg, "count": 1, "score": score}
             else:
                 agrupado[clave]["count"] = int(agrupado[clave]["count"]) + 1
 
@@ -2317,7 +2331,6 @@ class AppRegistro:
         if sugerencias and not self.id_fijado:
             for cand in sugerencias:
                 self.listbox_sugerencias.insert(tk.END, self._formatear_linea_sugerencia(cand))
-
             self.listbox_sugerencias.selection_clear(0, tk.END)
             self.listbox_sugerencias.selection_set(0)
             self.sugerencias_frame.grid()
@@ -2348,41 +2361,38 @@ class AppRegistro:
 
         self._aplicando_sugerencia = True
         try:
-            if reg.get("Nombre"):
-                self.vars["Nombre"].set(reg["Nombre"])
-            if reg.get("Ubicacion"):
-                self.vars["Ubicacion"].set(reg["Ubicacion"])
-            if reg.get("Edad"):
-                self.vars["Edad"].set(reg["Edad"])
-            if reg.get("Contacto"):
-                self.vars["Contacto"].set(reg["Contacto"])
-            if reg.get("Dato"):
-                self.vars["Dato"].set(reg["Dato"])
+            for campo in ("Nombre", "Ubicacion", "Edad", "Contacto", "Dato"):
+                if reg.get(campo):
+                    self.vars[campo].set(reg[campo])
         finally:
             self._aplicando_sugerencia = False
 
-        fotos_previas = [p for p in (reg.get("Fotos") or "").split("|") if p]
-        if fotos_previas:
-            ultima = BASE_DIR / fotos_previas[-1]
-            if ultima.exists() and ultima not in self.fotos_pendientes:
-                self.fotos_pendientes.append(ultima)
-                self._actualizar_etiqueta_fotos()
-
+        # No auto-inyectamos fotos antiguas en fotos_pendientes para evitar colarlas por error.
         self.sugerencias_frame.grid_remove()
         self._actualizar_etiqueta_id()
         self._mostrar_toast(f"Rellenado desde {pid or reg.get('Nombre', '')}")
+
+    def _desplazar_canvas_linux(self, event: tk.Event, direccion: int) -> str | None:
+        try:
+            top_actual = event.widget.winfo_toplevel()
+        except tk.TclError:
+            return None
+        for top_ref, canvas_ref in reversed(self._canvases_desplazables):
+            if top_ref is top_actual and top_ref.winfo_exists() and canvas_ref.winfo_exists():
+                canvas_ref.yview_scroll(direccion, "units")
+                return "break"
+        return None
 
     def _on_mousewheel_global(self, event: tk.Event) -> str | None:
         try:
             top_actual = event.widget.winfo_toplevel()
         except tk.TclError:
             return None
-
+        delta = event.delta if event.delta else (-120 if event.num == 5 else 120)
         for top_ref, canvas_ref in reversed(self._canvases_desplazables):
             if top_ref is top_actual and top_ref.winfo_exists() and canvas_ref.winfo_exists():
-                canvas_ref.yview_scroll(int(-1 * (event.delta / 120)), "units")
+                canvas_ref.yview_scroll(int(-1 * (delta / 120)), "units")
                 return "break"
-
         return None
 
     def _obtener_ksf_texto(self) -> str:
@@ -2433,10 +2443,7 @@ class AppRegistro:
     def _seleccionar_fotos(self) -> None:
         rutas = filedialog.askopenfilenames(
             title="Selecciona una o varias fotografías",
-            filetypes=[
-                ("Imágenes", "*.jpg *.jpeg *.png *.webp *.bmp *.gif"),
-                ("Todos los archivos", "*.*"),
-            ],
+            filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.webp *.bmp *.gif"), ("Todos los archivos", "*.*")],
         )
         if rutas:
             for r in rutas:
@@ -2447,7 +2454,6 @@ class AppRegistro:
 
     def _pegar_foto_portapapeles(self) -> None:
         extensiones_img = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
-
         try:
             texto_clip = (self.root.clipboard_get() or "").strip().strip('"').strip("'")
             if texto_clip:
@@ -2506,9 +2512,7 @@ class AppRegistro:
 
         n = len(self.fotos_pendientes)
         if n == 0:
-            tk.Label(
-                self.preview_fotos_frame, text="Ninguna foto seleccionada", bg=BG_CARD, fg=TEXT_MUTED
-            ).pack(anchor=tk.W)
+            tk.Label(self.preview_fotos_frame, text="Ninguna foto seleccionada", bg=BG_CARD, fg=TEXT_MUTED).pack(anchor=tk.W)
             return
 
         tk.Label(
@@ -2523,9 +2527,7 @@ class AppRegistro:
         strip.pack(fill=tk.X)
 
         for ruta in self.fotos_pendientes[:5]:
-            item = tk.Frame(
-                strip, bg=BG_APP, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=3, pady=3
-            )
+            item = tk.Frame(strip, bg=BG_APP, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=3, pady=3)
             item.pack(side=tk.LEFT, padx=(0, 6))
 
             thumb = self._cargar_miniatura_abs(ruta, (46, 46), self._refs_preview_form)
@@ -2534,9 +2536,7 @@ class AppRegistro:
             else:
                 tk.Label(item, text=ruta.name[:10], bg=BG_APP, fg=TEXT_MAIN, font=("Segoe UI", 7)).pack()
 
-            btn_x = tk.Label(
-                item, text="Quitar", bg=BG_APP, fg="#B3261E", cursor="hand2", font=("Segoe UI", 7, "bold")
-            )
+            btn_x = tk.Label(item, text="Quitar", bg=BG_APP, fg="#B3261E", cursor="hand2", font=("Segoe UI", 7, "bold"))
             btn_x.pack()
             btn_x.bind("<Button-1>", lambda _e, p=ruta: self._quitar_foto_pendiente(p))
 
@@ -2594,6 +2594,7 @@ class AppRegistro:
         fotos_guardadas = self._copiar_fotos_a_carpeta(self.fotos_pendientes, id_persona, fecha_limpia)
 
         fila = {
+            "_row_id": uuid.uuid4().hex,
             "ID_Persona": id_persona,
             "Nombre": nombre,
             "Ubicacion": self.vars["Ubicacion"].get().strip(),
@@ -2612,14 +2613,14 @@ class AppRegistro:
 
         self._hacer_copia_seguridad(silenciosa=True)
         self.registros.append(fila)
-        mapa_ids = self._renumerar_ids_cronologicamente(renombrar_fotos=True)
-        id_asignado = mapa_ids.get(id_persona, id_persona)
+        self._invalidar_cache_conteo()
         self._sobrescribir_csv()
 
         self._limpiar_formulario(enfocar_nombre=True)
-        self._cargar_registros()
+        self._actualizar_valores_filtro_id()
+        self._refrescar_lista()
         self.canvas.yview_moveto(0.0)
-        self._mostrar_toast(f"Guardado: {nombre} ({id_asignado})")
+        self._mostrar_toast(f"Guardado: {nombre} ({id_persona})")
 
     def _cargar_registros(self) -> None:
         self._asegurar_csv()
@@ -2638,6 +2639,15 @@ class AppRegistro:
             for row in reader:
                 limpia = {col: (row.get(col) or "").strip() for col in COLUMNAS}
                 if any(limpia.values()):
+                    fotos_seguras = [
+                        p for p in limpia["Fotos"].split("|")
+                        if p and resolver_ruta_foto_segura(p) is not None
+                    ]
+                    if fotos_seguras != [p for p in limpia["Fotos"].split("|") if p]:
+                        limpia["Fotos"] = "|".join(fotos_seguras)
+                        hubo_migracion = True
+                    limpia["Mapa"] = normalizar_url_mapa(limpia["Mapa"])
+                    limpia["_row_id"] = uuid.uuid4().hex
                     filas_crudas.append(limpia)
                     m = re.fullmatch(r"PER-(\d+)", limpia["ID_Persona"].upper())
                     if m:
@@ -2656,6 +2666,7 @@ class AppRegistro:
                 hubo_migracion = True
             self.registros.append(limpia)
 
+        self._invalidar_cache_conteo()
         if hubo_migracion:
             self._sobrescribir_csv()
 
@@ -2665,11 +2676,32 @@ class AppRegistro:
         self._refrescar_lista()
 
     def _sobrescribir_csv(self) -> None:
-        with open(CSV_FILE, mode="w", newline="", encoding="utf-8-sig") as f:
-            writer = csv.DictWriter(f, fieldnames=COLUMNAS, delimiter=";")
-            writer.writeheader()
-            for reg in self.registros:
-                writer.writerow({col: reg.get(col, "") for col in COLUMNAS})
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                newline="",
+                encoding="utf-8-sig",
+                dir=BASE_DIR,
+                prefix=".datos_",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                writer = csv.DictWriter(tmp, fieldnames=COLUMNAS, delimiter=";")
+                writer.writeheader()
+                for reg in self.registros:
+                    writer.writerow({col: reg.get(col, "") for col in COLUMNAS})
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp_path = Path(tmp.name)
+            os.replace(tmp_path, CSV_FILE)
+        except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            raise
 
     def _cargar_miniatura_abs(
         self, ruta_abs: Path, size: tuple[int, int], pool: list[ImageTk.PhotoImage | tk.PhotoImage]
@@ -2693,9 +2725,10 @@ class AppRegistro:
         return None
 
     def _crear_miniatura(self, ruta_relativa: str, size: tuple[int, int] = (74, 74)):
-        if not ruta_relativa:
+        ruta_segura = resolver_ruta_foto_segura(ruta_relativa)
+        if ruta_segura is None:
             return None
-        return self._cargar_miniatura_abs(BASE_DIR / ruta_relativa, size, self._refs_imagenes)
+        return self._cargar_miniatura_abs(ruta_segura, size, self._refs_imagenes)
 
     def _tiene_filtros_activos(self) -> bool:
         return bool(
@@ -2726,18 +2759,16 @@ class AppRegistro:
 
         fecha_reg = parsear_fecha(reg.get("Fecha", ""))
         edad_filtro = self.var_filtro_edad.get().strip()
-        if edad_filtro:
-            if not coincide_filtro_edad_o_anio(reg.get("Edad", ""), edad_filtro, fecha_reg):
-                return False
+        if edad_filtro and not coincide_filtro_edad_o_anio(reg.get("Edad", ""), edad_filtro, fecha_reg):
+            return False
 
         pid_actual = (reg.get("ID_Persona") or "").strip().upper()
         id_filtro = self.var_filtro_id.get()
         if id_filtro == "Solo repetidos (> 1 reg.)":
             if not pid_actual or conteo_por_id.get(pid_actual, 1) <= 1:
                 return False
-        elif id_filtro and id_filtro != "Todos":
-            if pid_actual != id_filtro.strip().upper():
-                return False
+        elif id_filtro and id_filtro != "Todos" and pid_actual != id_filtro.strip().upper():
+            return False
 
         rep_filtro = self.var_filtro_rep.get()
         if rep_filtro != "Todos" and (reg.get("Repetirias") or "") != rep_filtro:
@@ -2780,7 +2811,6 @@ class AppRegistro:
 
         desde_txt = self.var_fecha_desde.get().strip()
         hasta_txt = self.var_fecha_hasta.get().strip()
-
         fecha_desde = parsear_fecha(desde_txt) if desde_txt else None
         fecha_hasta = parsear_fecha(hasta_txt) if hasta_txt else None
 
@@ -2799,41 +2829,37 @@ class AppRegistro:
             widget.destroy()
         self._refs_imagenes.clear()
 
-        conteo_por_id: dict[str, int] = {}
-        for r in self.registros:
-            pid = (r.get("ID_Persona") or "").strip().upper()
-            if pid:
-                conteo_por_id[pid] = conteo_por_id.get(pid, 0) + 1
-
+        conteo_por_id = self._conteo_por_id
         total_registros = len(self.registros)
-        pares_filtrados: list[tuple[int, dict[str, str]]] = [
-            (idx, reg) for idx, reg in enumerate(self.registros) if self._pasa_filtros(reg, conteo_por_id)
+        filtrados: list[dict[str, str]] = [
+            reg for reg in self.registros if self._pasa_filtros(reg, conteo_por_id)
         ]
 
         if self._tiene_filtros_activos():
             self.lbl_contador.config(
-                text=f"Mostrando {len(pares_filtrados)} de {total_registros} registros (filtros activos)",
+                text=f"Mostrando {len(filtrados)} de {total_registros} registros (filtros activos)",
                 fg=ACCENT,
             )
         else:
             self.lbl_contador.config(
-                text=f"Mostrando {len(pares_filtrados)} de {total_registros} registros",
+                text=f"Mostrando {len(filtrados)} de {total_registros} registros",
                 fg=TEXT_MUTED,
             )
 
         descendente = self.var_orden_fecha.get().startswith("Más nuevo")
+        orden_base = {r.get("_row_id", ""): idx for idx, r in enumerate(self.registros)}
 
-        def clave_orden(par: tuple[int, dict[str, str]]):
-            idx, reg = par
+        def clave_orden(reg: dict[str, str]):
+            idx = orden_base.get(reg.get("_row_id", ""), 0)
             f = parsear_fecha(reg.get("Fecha", ""))
             if f is None:
                 return (1, date.max if not descendente else date.min, idx)
             return (0, f, idx)
 
-        pares_filtrados.sort(key=clave_orden, reverse=descendente)
-        self._ultimos_pares_filtrados = pares_filtrados
+        filtrados.sort(key=clave_orden, reverse=descendente)
+        self._ultimos_registros_filtrados = filtrados
 
-        if not pares_filtrados:
+        if not filtrados:
             tk.Label(
                 self.lista_inner,
                 text="No hay registros que coincidan con los filtros actuales.",
@@ -2843,7 +2869,8 @@ class AppRegistro:
             ).pack(pady=30, padx=10)
             return
 
-        for indice_real, reg in pares_filtrados:
+        for reg in filtrados:
+            row_id = reg.get("_row_id", "")
             card = tk.Frame(
                 self.lista_inner,
                 bg=BG_CARD,
@@ -2880,20 +2907,13 @@ class AppRegistro:
             top_row.pack(fill=tk.X)
 
             pid_actual = (reg.get("ID_Persona") or "").strip().upper()
-            badge_id = tk.Label(
-                top_row,
-                text=pid_actual,
-                bg=ACCENT_SOFT,
-                fg=ACCENT,
-                font=("Segoe UI", 8, "bold"),
-                padx=6,
-                pady=1,
-            )
-            badge_id.pack(side=tk.LEFT, padx=(0, 6))
+            tk.Label(
+                top_row, text=pid_actual, bg=ACCENT_SOFT, fg=ACCENT, font=("Segoe UI", 8, "bold"), padx=6, pady=1
+            ).pack(side=tk.LEFT, padx=(0, 6))
 
             cant_entradas = conteo_por_id.get(pid_actual, 1)
             if cant_entradas > 1:
-                badge_hist = tk.Label(
+                tk.Label(
                     top_row,
                     text=f"{cant_entradas} registros",
                     bg="#EDF2F7",
@@ -2901,8 +2921,7 @@ class AppRegistro:
                     font=("Segoe UI", 8, "bold"),
                     padx=6,
                     pady=1,
-                )
-                badge_hist.pack(side=tk.LEFT, padx=(0, 8))
+                ).pack(side=tk.LEFT, padx=(0, 8))
 
             titulo = reg.get("Nombre", "")
             if reg.get("Ubicacion"):
@@ -2913,13 +2932,11 @@ class AppRegistro:
             if reg.get("Fecha"):
                 titulo += f"  ·  {reg['Fecha']}"
 
-            lbl_titulo = tk.Label(
-                top_row, text=titulo, bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 10, "bold")
-            )
+            lbl_titulo = tk.Label(top_row, text=titulo, bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 10, "bold"))
             lbl_titulo.pack(side=tk.LEFT)
 
             if reg.get("Valoracion"):
-                badge_val = tk.Label(
+                tk.Label(
                     top_row,
                     text=f"★ {reg['Valoracion']}/10",
                     bg="#E8F5E9",
@@ -2927,14 +2944,13 @@ class AppRegistro:
                     font=("Segoe UI", 8, "bold"),
                     padx=6,
                     pady=1,
-                )
-                badge_val.pack(side=tk.LEFT, padx=(8, 0))
+                ).pack(side=tk.LEFT, padx=(8, 0))
 
             if reg.get("Repetirias"):
                 rep_txt = reg["Repetirias"]
                 rep_bg = "#E6F4EA" if rep_txt == "Sí" else ("#FDECEA" if rep_txt == "No" else WARN_BG)
                 rep_fg = "#137333" if rep_txt == "Sí" else ("#B3261E" if rep_txt == "No" else WARN_FG)
-                badge_rep = tk.Label(
+                tk.Label(
                     top_row,
                     text=f"Repetirías: {rep_txt}",
                     bg=rep_bg,
@@ -2942,12 +2958,11 @@ class AppRegistro:
                     font=("Segoe UI", 8, "bold"),
                     padx=6,
                     pady=1,
-                )
-                badge_rep.pack(side=tk.LEFT, padx=(6, 0))
+                ).pack(side=tk.LEFT, padx=(6, 0))
 
             ksf_val = reg.get("KSF", "")
             if ksf_val:
-                badge_ksf = tk.Label(
+                tk.Label(
                     top_row,
                     text=f"KSF: {ksf_val}",
                     bg="#FFF4E5",
@@ -2955,8 +2970,7 @@ class AppRegistro:
                     font=("Segoe UI", 8, "bold"),
                     padx=6,
                     pady=1,
-                )
-                badge_ksf.pack(side=tk.LEFT, padx=(6, 0))
+                ).pack(side=tk.LEFT, padx=(6, 0))
 
             url_mapa_card = self._resolver_url_mapa(reg.get("Mapa") or reg.get("Lugar") or "")
             tiene_mapa = url_mapa_card.startswith(("http://", "https://"))
@@ -2974,9 +2988,7 @@ class AppRegistro:
             )
             lbl_sub = None
             if sublinea:
-                lbl_sub = tk.Label(
-                    info, text=sublinea, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9), anchor=tk.W
-                )
+                lbl_sub = tk.Label(info, text=sublinea, bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9), anchor=tk.W)
                 lbl_sub.pack(fill=tk.X, pady=(3, 0))
 
             txt_fotos = (
@@ -2990,21 +3002,15 @@ class AppRegistro:
             right_actions = tk.Frame(card, bg=BG_CARD)
             right_actions.pack(side=tk.RIGHT, padx=(8, 0))
 
-            btn_ficha = ttk.Button(
-                right_actions,
-                text="Abrir ficha",
-                style="Soft.TButton",
-            )
-            btn_ficha.configure(
-                command=lambda idx=indice_real, b=btn_ficha: self._abrir_detalle(idx, None, b)
-            )
+            btn_ficha = ttk.Button(right_actions, text="Abrir ficha", style="Soft.TButton")
+            btn_ficha.configure(command=lambda rid=row_id, b=btn_ficha: self._abrir_detalle(rid, None, b))
             btn_ficha.pack(pady=(0, 4))
 
             ttk.Button(
                 right_actions,
                 text="Editar",
                 style="Soft.TButton",
-                command=lambda idx=indice_real: self._abrir_edicion(idx, None),
+                command=lambda rid=row_id: self._abrir_edicion(rid, None),
             ).pack()
 
             widgets_hover = [w for w in (card, info, top_row, lbl_titulo, lbl_sub, lbl_fot, right_actions) if w]
@@ -3020,23 +3026,21 @@ class AppRegistro:
                     item.config(bg=BG_CARD)
 
             for w in [card, img_box, lbl_img, info, top_row, lbl_titulo, lbl_fot] + ([lbl_sub] if lbl_sub else []):
-                w.bind("<Button-1>", lambda _e, idx=indice_real, b=btn_ficha: self._abrir_detalle(idx, None, b))
+                w.bind("<Button-1>", lambda _e, rid=row_id, b=btn_ficha: self._abrir_detalle(rid, None, b))
                 w.bind("<Enter>", on_enter)
                 w.bind("<Leave>", on_leave)
 
-    def _entradas_de_persona(self, id_persona: str) -> list[tuple[int, dict[str, str]]]:
+    def _entradas_de_persona(self, id_persona: str) -> list[dict[str, str]]:
         objetivo = (id_persona or "").strip().upper()
         if not objetivo:
             return []
         coincidencias = [
-            (i, r) for i, r in enumerate(self.registros)
-            if (r.get("ID_Persona") or "").strip().upper() == objetivo
+            r for r in self.registros if (r.get("ID_Persona") or "").strip().upper() == objetivo
         ]
         coincidencias.sort(
-            key=lambda par: (
-                0 if parsear_fecha(par[1].get("Fecha", "")) else 1,
-                parsear_fecha(par[1].get("Fecha", "")) or date.max,
-                par[0],
+            key=lambda r: (
+                0 if parsear_fecha(r.get("Fecha", "")) else 1,
+                parsear_fecha(r.get("Fecha", "")) or date.max,
             )
         )
         return coincidencias
@@ -3062,9 +3066,12 @@ class AppRegistro:
         def mostrar_actual():
             idx = estado["idx"] % len(rutas_relativas)
             estado["idx"] = idx
-            ruta_abs = BASE_DIR / rutas_relativas[idx]
+            ruta_abs = resolver_ruta_foto_segura(rutas_relativas[idx])
+            if ruta_abs is None:
+                lbl_nombre.config(text=f"{idx + 1} / {len(rutas_relativas)} — Ruta no válida")
+                lbl_canvas.config(image="", text="Ruta fuera de la carpeta permitida")
+                return
             lbl_nombre.config(text=f"{idx + 1} / {len(rutas_relativas)} — {ruta_abs.name}")
-
             if not ruta_abs.exists():
                 lbl_canvas.config(image="", text="Archivo no encontrado")
                 return
@@ -3107,8 +3114,12 @@ class AppRegistro:
         visor.bind("<Escape>", lambda _e: visor.destroy())
         visor.after(80, mostrar_actual)
 
-    def _abrir_edicion(self, indice: int, win_detalle: tk.Toplevel | None) -> None:
-        reg = self.registros[indice]
+    def _abrir_edicion(self, row_id: str, win_detalle: tk.Toplevel | None) -> None:
+        reg = self._buscar_registro_por_row_id(row_id)
+        if reg is None:
+            self._mostrar_toast("El registro ya no existe", es_aviso=True)
+            return
+
         padre = win_detalle if (win_detalle is not None and win_detalle.winfo_exists()) else self.root
         win_edit = tk.Toplevel(padre)
         win_edit.title(f"Editar: {reg.get('Nombre', '')} ({reg.get('ID_Persona', '')})")
@@ -3166,7 +3177,6 @@ class AppRegistro:
             tiene_m = bool(normalizar_url_mapa(raw_m) or extraer_coordenadas_texto(raw_m) or notas_m)
             btn_mapa_ed_ref[0].config(text="📍 Mapa ✓" if tiene_m else "📍 Mapa")
 
-        # Fila 5 reservada para sugerencias vivas de Lugar dentro de edición (debajo de fila 4)
         sug_lug_ed_frame = tk.Frame(
             frame, bg=ACCENT_SOFT, highlightbackground="#B6D6F6", highlightthickness=1, padx=8, pady=5
         )
@@ -3189,15 +3199,7 @@ class AppRegistro:
         lb_sug_ed.pack(fill=tk.X)
 
         estado_lug_ed = {"cands": [], "aplicando": False}
-
-        filas_ed = {
-            "Ubicacion": 1,
-            "Edad": 2,
-            "Fecha": 3,
-            "Lugar": 4,
-            "Contacto": 6,
-            "Dato": 7,
-        }
+        filas_ed = {"Ubicacion": 1, "Edad": 2, "Fecha": 3, "Lugar": 4, "Contacto": 6, "Dato": 7}
 
         for clave, etiqueta in campos_editables:
             fila = filas_ed[clave]
@@ -3237,7 +3239,7 @@ class AppRegistro:
                         try:
                             v_l.set(it.get("lugar", ""))
                             if it.get("mapa"):
-                                v_m.set(it["mapa"])
+                                v_m.set(normalizar_url_mapa(it["mapa"]))
                             if it.get("notas"):
                                 v_n.set(it["notas"])
                         finally:
@@ -3246,10 +3248,7 @@ class AppRegistro:
                         actualizar_boton_mapa_edit()
 
                 entry_ed.bind("<KeyRelease>", actualizar_sug_ed)
-                entry_ed.bind(
-                    "<Down>",
-                    lambda _e: (lb_sug_ed.focus_set(), "break") if sug_lug_ed_frame.winfo_ismapped() else None,
-                )
+                entry_ed.bind("<Down>", lambda _e: (lb_sug_ed.focus_set(), "break") if sug_lug_ed_frame.winfo_ismapped() else None)
                 entry_ed.bind("<Escape>", lambda _e: sug_lug_ed_frame.grid_remove())
                 lb_sug_ed.bind("<ButtonRelease-1>", aplicar_sug_ed)
                 lb_sug_ed.bind("<Return>", aplicar_sug_ed)
@@ -3258,12 +3257,7 @@ class AppRegistro:
                 btn_mapa_ed = ttk.Button(frame, text="📍 Mapa", style="Soft.TButton")
                 btn_mapa_ed.configure(
                     command=lambda v_m=vars_edit["Mapa"], v_n=vars_edit["Notas_Ubicacion"], v_l=var, parent=win_edit, b=btn_mapa_ed: self._abrir_popup_mapa(
-                        v_m,
-                        parent,
-                        b,
-                        var_notas=v_n,
-                        var_lugar=v_l,
-                        al_guardar_callback=actualizar_boton_mapa_edit,
+                        v_m, parent, b, var_notas=v_n, var_lugar=v_l, al_guardar_callback=actualizar_boton_mapa_edit
                     )
                 )
                 btn_mapa_ed.grid(row=fila, column=2, padx=(6, 0), pady=4)
@@ -3271,45 +3265,29 @@ class AppRegistro:
                 actualizar_boton_mapa_edit()
             elif clave == "Edad":
                 ttk.Button(
-                    frame,
-                    text="Edad ↔ Año",
-                    style="Soft.TButton",
+                    frame, text="Edad ↔ Año", style="Soft.TButton",
                     command=lambda v_ed=var, v_fe=vars_edit.get("Fecha"): convertir_edad_edit(v_ed, v_fe),
                 ).grid(row=fila, column=2, padx=(6, 0), pady=4)
             elif clave == "Fecha":
                 btn_cal_ed = ttk.Button(frame, text="Calendario", style="Soft.TButton")
-                btn_cal_ed.configure(
-                    command=lambda v=var, b=btn_cal_ed: SelectorCalendario(win_edit, v, b)
-                )
+                btn_cal_ed.configure(command=lambda v=var, b=btn_cal_ed: SelectorCalendario(win_edit, v, b))
                 btn_cal_ed.grid(row=fila, column=2, padx=(6, 0), pady=4)
 
         fila_val = 8
-        tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(
-            row=fila_val, column=0, sticky=tk.W, padx=(0, 10), pady=4
-        )
+        tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(row=fila_val, column=0, sticky=tk.W, padx=(0, 10), pady=4)
         var_val_edit = tk.StringVar(value=reg.get("Valoracion", ""))
         ttk.Combobox(
-            frame,
-            textvariable=var_val_edit,
-            values=["", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
-            state="readonly",
-            width=12,
+            frame, textvariable=var_val_edit, values=["", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], state="readonly", width=12
         ).grid(row=fila_val, column=1, sticky=tk.W, pady=4)
 
         fila_rep = fila_val + 1
-        tk.Label(frame, text="¿Repetirías?:", bg=BG_CARD, fg=TEXT_MUTED).grid(
-            row=fila_rep, column=0, sticky=tk.W, padx=(0, 10), pady=4
-        )
+        tk.Label(frame, text="¿Repetirías?:", bg=BG_CARD, fg=TEXT_MUTED).grid(row=fila_rep, column=0, sticky=tk.W, padx=(0, 10), pady=4)
         rep_edit_box = tk.Frame(frame, bg=BG_CARD)
         rep_edit_box.grid(row=fila_rep, column=1, columnspan=2, sticky=tk.W, pady=4)
         var_rep_edit = tk.StringVar(value=reg.get("Repetirias", ""))
         for opcion in ("Sí", "No", "Quizás"):
-            ttk.Radiobutton(rep_edit_box, text=opcion, variable=var_rep_edit, value=opcion).pack(
-                side=tk.LEFT, padx=(0, 10)
-            )
-        ttk.Button(
-            rep_edit_box, text="×", style="Soft.TButton", width=2, command=lambda: var_rep_edit.set("")
-        ).pack(side=tk.LEFT)
+            ttk.Radiobutton(rep_edit_box, text=opcion, variable=var_rep_edit, value=opcion).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Button(rep_edit_box, text="×", style="Soft.TButton", width=2, command=lambda: var_rep_edit.set("")).pack(side=tk.LEFT)
 
         fila_ksf = fila_rep + 1
         init_k, init_s, init_s_sub, init_f, init_f_sub = parsear_ksf_texto(reg.get("KSF", ""))
@@ -3319,94 +3297,81 @@ class AppRegistro:
         var_f_edit = tk.BooleanVar(value=init_f)
         var_f_sub_edit = tk.StringVar(value=init_f_sub)
 
-        tk.Label(frame, text="KSF:", bg=BG_CARD, fg=TEXT_MUTED).grid(
-            row=fila_ksf, column=0, sticky=tk.NW, padx=(0, 10), pady=6
-        )
+        tk.Label(frame, text="KSF:", bg=BG_CARD, fg=TEXT_MUTED).grid(row=fila_ksf, column=0, sticky=tk.NW, padx=(0, 10), pady=6)
         ksf_edit_box = tk.Frame(frame, bg=BG_CARD)
         ksf_edit_box.grid(row=fila_ksf, column=1, columnspan=2, sticky=tk.W, pady=6)
 
         ttk.Checkbutton(ksf_edit_box, text="K", variable=var_k_edit).pack(anchor=tk.W)
-
         s_row = tk.Frame(ksf_edit_box, bg=BG_CARD)
         s_row.pack(anchor=tk.W, pady=(3, 0))
         ttk.Checkbutton(s_row, text="S", variable=var_s_edit).pack(side=tk.LEFT)
-        cb_s_edit = ttk.Combobox(
-            s_row, textvariable=var_s_sub_edit, values=["S", "SH", "SM"], state="readonly", width=6
-        )
+        cb_s_edit = ttk.Combobox(s_row, textvariable=var_s_sub_edit, values=["S", "SH", "SM"], state="readonly", width=6)
         cb_s_edit.pack(side=tk.LEFT, padx=(6, 0))
         cb_s_edit.bind("<<ComboboxSelected>>", lambda _e: var_s_edit.set(True))
 
         f_row = tk.Frame(ksf_edit_box, bg=BG_CARD)
         f_row.pack(anchor=tk.W, pady=(3, 0))
         ttk.Checkbutton(f_row, text="F", variable=var_f_edit).pack(side=tk.LEFT)
-        cb_f_edit = ttk.Combobox(
-            f_row, textvariable=var_f_sub_edit, values=["F", "FM", "FH"], state="readonly", width=6
-        )
+        cb_f_edit = ttk.Combobox(f_row, textvariable=var_f_sub_edit, values=["F", "FM", "FH"], state="readonly", width=6)
         cb_f_edit.pack(side=tk.LEFT, padx=(6, 0))
         cb_f_edit.bind("<<ComboboxSelected>>", lambda _e: var_f_edit.set(True))
 
         def guardar_cambios():
+            actual = self._buscar_registro_por_row_id(row_id)
+            if actual is None:
+                win_edit.destroy()
+                return
             estado_lug_ed["aplicando"] = True
             sug_lug_ed_frame.grid_remove()
 
-            ubicacion_anterior = reg.get("Ubicacion", "")
-            edad_anterior = reg.get("Edad", "")
-            fecha_anterior = reg.get("Fecha", "")
-            contacto_anterior = reg.get("Contacto", "")
+            ubicacion_anterior = actual.get("Ubicacion", "")
+            edad_anterior = actual.get("Edad", "")
+            contacto_anterior = actual.get("Contacto", "")
 
             edad_limpia, fecha_limpia = self._normalizar_y_validar_edad_fecha(
                 vars_edit["Edad"].get(), vars_edit["Fecha"].get()
             )
-            reg["Ubicacion"] = vars_edit["Ubicacion"].get().strip()
-            reg["Edad"] = edad_limpia
-            reg["Fecha"] = fecha_limpia
-            reg["Lugar"] = limpiar_etiqueta_lugar(vars_edit["Lugar"].get())
-            reg["Mapa"] = normalizar_url_mapa(vars_edit["Mapa"].get())
-            reg["Notas_Ubicacion"] = vars_edit["Notas_Ubicacion"].get().strip()
+            actual["Ubicacion"] = vars_edit["Ubicacion"].get().strip()
+            actual["Edad"] = edad_limpia
+            actual["Fecha"] = fecha_limpia
+            actual["Lugar"] = limpiar_etiqueta_lugar(vars_edit["Lugar"].get())
+            actual["Mapa"] = normalizar_url_mapa(vars_edit["Mapa"].get())
+            actual["Notas_Ubicacion"] = vars_edit["Notas_Ubicacion"].get().strip()
             for clave in ("Contacto", "Dato"):
-                reg[clave] = vars_edit[clave].get().strip()
-            reg["Valoracion"] = var_val_edit.get().strip()
-            reg["Repetirias"] = var_rep_edit.get().strip()
-            reg["KSF"] = construir_ksf_texto(
-                var_k_edit.get(),
-                var_s_edit.get(),
-                var_s_sub_edit.get(),
-                var_f_edit.get(),
-                var_f_sub_edit.get(),
+                actual[clave] = vars_edit[clave].get().strip()
+            actual["Valoracion"] = var_val_edit.get().strip()
+            actual["Repetirias"] = var_rep_edit.get().strip()
+            actual["KSF"] = construir_ksf_texto(
+                var_k_edit.get(), var_s_edit.get(), var_s_sub_edit.get(), var_f_edit.get(), var_f_sub_edit.get()
             )
 
-            pid_actual = (reg.get("ID_Persona") or "").strip().upper()
-            cambio_ubicacion = reg["Ubicacion"] != ubicacion_anterior
-            cambio_edad = reg["Edad"] != edad_anterior
-            cambio_contacto = reg["Contacto"] != contacto_anterior
+            pid_actual = (actual.get("ID_Persona") or "").strip().upper()
+            cambio_ubicacion = actual["Ubicacion"] != ubicacion_anterior
+            cambio_edad = actual["Edad"] != edad_anterior
+            cambio_contacto = actual["Contacto"] != contacto_anterior
             sincronizadas = 0
 
             if pid_actual and (cambio_ubicacion or cambio_edad or cambio_contacto):
                 otras = [
-                    r for idx_r, r in enumerate(self.registros)
-                    if idx_r != indice and (r.get("ID_Persona") or "").strip().upper() == pid_actual
+                    r for r in self.registros
+                    if r.get("_row_id") != row_id and (r.get("ID_Persona") or "").strip().upper() == pid_actual
                 ]
-                if otras:
-                    if messagebox.askyesno(
-                        "Sincronizar ficha",
-                        f"{pid_actual} tiene {len(otras)} entrada(s) más.\n"
-                        f"¿Quieres actualizar también Ubicación, Edad/cumple y Contacto en ellas?",
-                        parent=win_edit,
-                    ):
-                        for r_otra in otras:
-                            if cambio_ubicacion:
-                                r_otra["Ubicacion"] = reg["Ubicacion"]
-                            if cambio_edad:
-                                r_otra["Edad"] = reg["Edad"]
-                            if cambio_contacto:
-                                r_otra["Contacto"] = reg["Contacto"]
-                            sincronizadas += 1
+                if otras and messagebox.askyesno(
+                    "Sincronizar ficha",
+                    f"{pid_actual} tiene {len(otras)} entrada(s) más.\n"
+                    f"¿Quieres actualizar también Ubicación, Edad/cumple y Contacto en ellas?",
+                    parent=win_edit,
+                ):
+                    for r_otra in otras:
+                        if cambio_ubicacion:
+                            r_otra["Ubicacion"] = actual["Ubicacion"]
+                        if cambio_edad:
+                            r_otra["Edad"] = actual["Edad"]
+                        if cambio_contacto:
+                            r_otra["Contacto"] = actual["Contacto"]
+                        sincronizadas += 1
 
-            cambio_fecha = reg["Fecha"] != fecha_anterior
-            if cambio_fecha:
-                self._hacer_copia_seguridad(silenciosa=True)
-                self._renumerar_ids_cronologicamente(renombrar_fotos=True)
-
+            self._invalidar_cache_conteo()
             self._sobrescribir_csv()
             self._actualizar_valores_filtro_id()
             self._refrescar_lista()
@@ -3416,7 +3381,7 @@ class AppRegistro:
             self._mostrar_toast(msg)
             win_edit.destroy()
             if win_detalle is not None and win_detalle.winfo_exists():
-                self._abrir_detalle(indice, win_detalle)
+                self._abrir_detalle(row_id, win_detalle)
 
         btns = tk.Frame(frame, bg=BG_CARD)
         btns.grid(row=fila_ksf + 1, column=0, columnspan=3, sticky=tk.EW, pady=(14, 0))
@@ -3425,8 +3390,10 @@ class AppRegistro:
 
         frame.columnconfigure(1, weight=1)
 
-    def _hacer_foto_principal(self, indice: int, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
-        reg = self.registros[indice]
+    def _hacer_foto_principal(self, row_id: str, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
+        reg = self._buscar_registro_por_row_id(row_id)
+        if reg is None:
+            return
         fotos_lista = [p for p in (reg.get("Fotos") or "").split("|") if p]
         if ruta_rel in fotos_lista and fotos_lista[0] != ruta_rel:
             fotos_lista.remove(ruta_rel)
@@ -3435,10 +3402,12 @@ class AppRegistro:
             self._sobrescribir_csv()
             self._refrescar_lista()
             self._mostrar_toast(f"Foto principal: {Path(ruta_rel).name}")
-            self._abrir_detalle(indice, win_detalle)
+            self._abrir_detalle(row_id, win_detalle)
 
-    def _quitar_foto_de_ficha(self, indice: int, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
-        reg = self.registros[indice]
+    def _quitar_foto_de_ficha(self, row_id: str, ruta_rel: str, win_detalle: tk.Toplevel) -> None:
+        reg = self._buscar_registro_por_row_id(row_id)
+        if reg is None:
+            return
         pid_objetivo = (reg.get("ID_Persona") or "").strip().upper()
         entradas_mismo_id = [
             r for r in self.registros if pid_objetivo and (r.get("ID_Persona") or "").strip().upper() == pid_objetivo
@@ -3472,11 +3441,11 @@ class AppRegistro:
         self._sobrescribir_csv()
         self._refrescar_lista()
         self._mostrar_toast(f"Foto desvinculada ({len(objetivos)} entrada(s))")
-        self._abrir_detalle(indice, win_detalle)
+        self._abrir_detalle(row_id, win_detalle)
 
     def _abrir_detalle(
         self,
-        indice: int,
+        row_id: str,
         ventana_previa: tk.Toplevel | None = None,
         widget_origen: tk.Misc | None = None,
     ) -> None:
@@ -3485,7 +3454,11 @@ class AppRegistro:
             mantener_geo = ventana_previa.geometry()
             ventana_previa.destroy()
 
-        reg = self.registros[indice]
+        reg = self._buscar_registro_por_row_id(row_id)
+        if reg is None:
+            self._mostrar_toast("Registro no disponible", es_aviso=True)
+            return
+
         win = tk.Toplevel(self.root)
         win.title(f"Ficha: {reg.get('Nombre', 'Registro')} ({reg.get('ID_Persona', '')})")
         win.minsize(420, 320)
@@ -3497,9 +3470,7 @@ class AppRegistro:
         else:
             posicionar_ventana_en_clic(win, 780, 680, widget_origen, centrar_en_puntero=True)
 
-        acciones = tk.Frame(
-            win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=10
-        )
+        acciones = tk.Frame(win, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=10)
         acciones.pack(side=tk.BOTTOM, fill=tk.X)
 
         scroll_wrap = tk.Frame(win, bg=BG_APP)
@@ -3509,15 +3480,9 @@ class AppRegistro:
         ficha_sb = ttk.Scrollbar(scroll_wrap, orient=tk.VERTICAL, command=ficha_canvas.yview)
         ficha_body = tk.Frame(ficha_canvas, bg=BG_APP)
 
-        ficha_body.bind(
-            "<Configure>",
-            lambda _e: ficha_canvas.configure(scrollregion=ficha_canvas.bbox("all")),
-        )
+        ficha_body.bind("<Configure>", lambda _e: ficha_canvas.configure(scrollregion=ficha_canvas.bbox("all")))
         ficha_win_id = ficha_canvas.create_window((0, 0), window=ficha_body, anchor="nw")
-        ficha_canvas.bind(
-            "<Configure>",
-            lambda e: ficha_canvas.itemconfigure(ficha_win_id, width=e.width),
-        )
+        ficha_canvas.bind("<Configure>", lambda e: ficha_canvas.itemconfigure(ficha_win_id, width=e.width))
         ficha_canvas.configure(yscrollcommand=ficha_sb.set)
 
         ficha_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -3534,24 +3499,21 @@ class AppRegistro:
 
         entradas_mismo_id = self._entradas_de_persona(reg.get("ID_Persona", ""))
         if len(entradas_mismo_id) > 1:
-            hist_frame = tk.Frame(
-                ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8
-            )
+            hist_frame = tk.Frame(ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8)
             hist_frame.pack(fill=tk.X, padx=14, pady=(12, 0))
 
             tk.Label(
                 hist_frame,
                 text=f"Historial de {reg.get('ID_Persona', '')} ({len(entradas_mismo_id)} entradas)",
-                bg=BG_CARD,
-                fg=TEXT_MAIN,
-                font=("Segoe UI", 9, "bold"),
+                bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold"),
             ).pack(anchor=tk.W, pady=(0, 4))
 
-            for idx_entry, r_entry in entradas_mismo_id:
+            for r_entry in entradas_mismo_id:
                 fila_h = tk.Frame(hist_frame, bg=BG_CARD)
                 fila_h.pack(fill=tk.X, pady=2)
 
-                es_actual = idx_entry == indice
+                entry_rid = r_entry.get("_row_id", "")
+                es_actual = entry_rid == row_id
                 marcar = "▶ " if es_actual else "• "
                 fec_h = r_entry.get("Fecha") or "Sin fecha"
                 lug_h = r_entry.get("Lugar") or ""
@@ -3568,38 +3530,26 @@ class AppRegistro:
                     resumen += f" — {dato_h[:55]}{'...' if len(dato_h) > 55 else ''}"
 
                 tk.Label(
-                    fila_h,
-                    text=resumen,
-                    bg=BG_CARD,
+                    fila_h, text=resumen, bg=BG_CARD,
                     font=("Segoe UI", 9, "bold" if es_actual else "normal"),
                     fg=ACCENT if es_actual else TEXT_MAIN,
                 ).pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W)
 
                 if not es_actual:
                     ttk.Button(
-                        fila_h,
-                        text="Abrir",
-                        style="Soft.TButton",
-                        command=lambda target_idx=idx_entry, parent_win=win: self._abrir_detalle(target_idx, parent_win),
+                        fila_h, text="Abrir", style="Soft.TButton",
+                        command=lambda target_rid=entry_rid, parent_win=win: self._abrir_detalle(target_rid, parent_win),
                     ).pack(side=tk.RIGHT, padx=(6, 0))
 
         top = tk.Frame(ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=14, pady=12)
         top.pack(fill=tk.X, padx=14, pady=(10, 0))
 
         campos_ficha = [
-            ("ID_Persona", "ID_Persona"),
-            ("Nombre", "Nombre"),
-            ("Ubicacion", "Ubicación"),
-            ("Edad", "Edad / Cumple"),
-            ("Fecha", "Fecha"),
-            ("Lugar", "Lugar (dónde se quedó)"),
-            ("Mapa", "Enlace / coords mapa"),
-            ("Notas_Ubicacion", "Notas de ubicación"),
-            ("Contacto", "Contacto"),
-            ("Dato", "Dato"),
-            ("Valoracion", "Valoración (1-10)"),
-            ("Repetirias", "¿Repetirías?"),
-            ("KSF", "KSF"),
+            ("ID_Persona", "ID_Persona"), ("Nombre", "Nombre"), ("Ubicacion", "Ubicación"),
+            ("Edad", "Edad / Cumple"), ("Fecha", "Fecha"), ("Lugar", "Lugar (dónde se quedó)"),
+            ("Mapa", "Enlace / coords mapa"), ("Notas_Ubicacion", "Notas de ubicación"),
+            ("Contacto", "Contacto"), ("Dato", "Dato"), ("Valoracion", "Valoración (1-10)"),
+            ("Repetirias", "¿Repetirías?"), ("KSF", "KSF"),
         ]
 
         edad_raw_ficha = reg.get("Edad", "")
@@ -3610,9 +3560,7 @@ class AppRegistro:
         def alternar_vista_edad_ficha():
             if not estado_edad_ficha["actual"]:
                 return
-            conv, nuevo_prev = alternar_edad_o_anio_con_memoria(
-                estado_edad_ficha["actual"], estado_edad_ficha["previo"], fecha_ref_ficha
-            )
+            conv, nuevo_prev = alternar_edad_o_anio_con_memoria(estado_edad_ficha["actual"], estado_edad_ficha["previo"], fecha_ref_ficha)
             estado_edad_ficha["actual"] = conv
             estado_edad_ficha["previo"] = nuevo_prev
             if re.fullmatch(r"\d{1,3}", conv):
@@ -3635,12 +3583,9 @@ class AppRegistro:
                     row=row_idx, column=1, sticky=tk.W, pady=2
                 )
                 if puede_alternar_ficha:
-                    ttk.Button(
-                        top,
-                        text="Ver edad / año",
-                        style="Soft.TButton",
-                        command=alternar_vista_edad_ficha,
-                    ).grid(row=row_idx, column=2, padx=10)
+                    ttk.Button(top, text="Ver edad / año", style="Soft.TButton", command=alternar_vista_edad_ficha).grid(
+                        row=row_idx, column=2, padx=10
+                    )
             else:
                 tk.Label(top, text=valor, bg=BG_CARD, fg=TEXT_MAIN, wraplength=540, justify=tk.LEFT).grid(
                     row=row_idx, column=1, sticky=tk.W, pady=2
@@ -3650,23 +3595,16 @@ class AppRegistro:
         if url_mapa_ficha.startswith(("http://", "https://")):
             fila_boton_mapa = 6 if reg.get("Mapa") else 5
             ttk.Button(
-                top,
-                text="Abrir mapa",
-                style="Soft.TButton",
+                top, text="Abrir mapa", style="Soft.TButton",
                 command=lambda u=url_mapa_ficha, parent=win: self._abrir_enlace_mapa(u, parent),
             ).grid(row=fila_boton_mapa, column=2, padx=10)
 
-        gal_frame = tk.Frame(
-            ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10
-        )
+        gal_frame = tk.Frame(ficha_body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10)
         gal_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
 
         tk.Label(
-            gal_frame,
-            text="Fotografías del registro (clic sobre una foto para ampliarla)",
-            bg=BG_CARD,
-            fg=TEXT_MAIN,
-            font=("Segoe UI", 9, "bold"),
+            gal_frame, text="Fotografías del registro (clic sobre una foto para ampliarla)",
+            bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold"),
         ).pack(anchor=tk.W, pady=(0, 8))
 
         fotos_lista = [p for p in reg.get("Fotos", "").split("|") if p]
@@ -3679,80 +3617,53 @@ class AppRegistro:
             for i, ruta_rel in enumerate(fotos_lista):
                 mini = self._crear_miniatura(ruta_rel, (175, 175))
                 celda = tk.Frame(
-                    grid_fotos,
-                    bg=BG_APP,
+                    grid_fotos, bg=BG_APP,
                     highlightbackground=ACCENT if i == 0 else BORDER_SUBTLE,
-                    highlightthickness=2 if i == 0 else 1,
-                    padx=6,
-                    pady=6,
+                    highlightthickness=2 if i == 0 else 1, padx=6, pady=6,
                 )
                 celda.grid(row=i // cols, column=i % cols, padx=6, pady=6)
-                lbl = tk.Label(
-                    celda,
-                    text=Path(ruta_rel).name if not mini else "",
-                    image=mini if mini else "",
-                    bg=BG_APP,
-                    cursor="hand2",
-                )
+                lbl = tk.Label(celda, text=Path(ruta_rel).name if not mini else "", image=mini if mini else "", bg=BG_APP, cursor="hand2")
                 lbl.pack()
                 caption_txt = f"{Path(ruta_rel).name}  [Principal]" if i == 0 else Path(ruta_rel).name
                 lbl_cap = tk.Label(
-                    celda,
-                    text=caption_txt,
-                    bg=BG_APP,
-                    fg=ACCENT if i == 0 else TEXT_MUTED,
-                    font=("Segoe UI", 8, "bold" if i == 0 else "normal"),
+                    celda, text=caption_txt, bg=BG_APP,
+                    fg=ACCENT if i == 0 else TEXT_MUTED, font=("Segoe UI", 8, "bold" if i == 0 else "normal"),
                 )
                 lbl_cap.pack(pady=(3, 0))
-
                 for w_foto in (lbl, lbl_cap):
-                    w_foto.bind(
-                        "<Button-1>",
-                        lambda _e, lista=fotos_lista, idx_f=i, parent=win: self._abrir_visor_foto(lista, idx_f, parent),
-                    )
+                    w_foto.bind("<Button-1>", lambda _e, lista=fotos_lista, idx_f=i, parent=win: self._abrir_visor_foto(lista, idx_f, parent))
 
                 foto_btns = tk.Frame(celda, bg=BG_APP)
                 foto_btns.pack(pady=(4, 0))
                 if i > 0:
                     ttk.Button(
-                        foto_btns,
-                        text="Hacer principal",
-                        style="Soft.TButton",
-                        command=lambda r_foto=ruta_rel, idx_reg=indice, parent=win: self._hacer_foto_principal(
-                            idx_reg, r_foto, parent
-                        ),
+                        foto_btns, text="Hacer principal", style="Soft.TButton",
+                        command=lambda r_foto=ruta_rel, rid=row_id, parent=win: self._hacer_foto_principal(rid, r_foto, parent),
                     ).pack(side=tk.LEFT, padx=(0, 4))
-
                 ttk.Button(
-                    foto_btns,
-                    text="Quitar foto",
-                    style="Soft.TButton",
-                    command=lambda r_foto=ruta_rel, idx_reg=indice, parent=win: self._quitar_foto_de_ficha(
-                        idx_reg, r_foto, parent
-                    ),
+                    foto_btns, text="Quitar foto", style="Soft.TButton",
+                    command=lambda r_foto=ruta_rel, rid=row_id, parent=win: self._quitar_foto_de_ficha(rid, r_foto, parent),
                 ).pack(side=tk.LEFT)
 
         def anadir_mas_fotos():
+            actual = self._buscar_registro_por_row_id(row_id)
+            if actual is None:
+                return
             nuevas = filedialog.askopenfilenames(
-                parent=win,
-                title="Añadir más fotos a esta persona",
+                parent=win, title="Añadir más fotos a esta persona",
                 filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.webp *.bmp *.gif"), ("Todos", "*.*")],
             )
             if nuevas:
-                pid_objetivo = (reg.get("ID_Persona") or "").strip().upper()
+                pid_objetivo = (actual.get("ID_Persona") or "").strip().upper()
                 copiadas = self._copiar_fotos_a_carpeta(
                     [Path(x) for x in nuevas],
                     pid_objetivo or self._siguiente_id_persona(),
-                    reg.get("Fecha") or formatear_fecha_visible(),
+                    actual.get("Fecha") or formatear_fecha_visible(),
                 )
-
-                if pid_objetivo:
-                    entradas_afectadas = [
-                        r for r in self.registros if (r.get("ID_Persona") or "").strip().upper() == pid_objetivo
-                    ]
-                else:
-                    entradas_afectadas = [reg]
-
+                entradas_afectadas = (
+                    [r for r in self.registros if (r.get("ID_Persona") or "").strip().upper() == pid_objetivo]
+                    if pid_objetivo else [actual]
+                )
                 for entrada in entradas_afectadas:
                     actuales = [p for p in (entrada.get("Fotos") or "").split("|") if p]
                     for foto_nueva in copiadas:
@@ -3762,33 +3673,36 @@ class AppRegistro:
 
                 self._sobrescribir_csv()
                 self._refrescar_lista()
-                self._mostrar_toast(
-                    f"Añadidas {len(copiadas)} foto(s) en {len(entradas_afectadas)} entrada(s) de {pid_objetivo or 'la ficha'}"
-                )
-                self._abrir_detalle(indice, win)
+                self._mostrar_toast(f"Añadidas {len(copiadas)} foto(s) en {len(entradas_afectadas)} entrada(s)")
+                self._abrir_detalle(row_id, win)
 
         def borrar_registro():
+            actual = self._buscar_registro_por_row_id(row_id)
+            if actual is None:
+                win.destroy()
+                return
             if messagebox.askyesno(
                 "Confirmar",
                 "¿Eliminar este registro de datos.csv?\n(Se creará antes una copia de seguridad automática)",
                 parent=win,
             ):
+                pid_borrado = (actual.get("ID_Persona") or "").strip().upper()
                 self._hacer_copia_seguridad(silenciosa=True)
-                self.registros.pop(indice)
+                self.registros = [r for r in self.registros if r.get("_row_id") != row_id]
+                self._invalidar_cache_conteo()
                 self._sobrescribir_csv()
                 self._actualizar_valores_filtro_id()
                 self._refrescar_lista()
                 self._mostrar_toast("Registro eliminado (respaldo guardado)")
-                win.destroy()
+                restantes = self._entradas_de_persona(pid_borrado) if pid_borrado else []
+                if restantes:
+                    self._abrir_detalle(restantes[0]["_row_id"], win)
+                else:
+                    win.destroy()
 
+        ttk.Button(acciones, text="Editar registro", style="Accent.TButton", command=lambda: self._abrir_edicion(row_id, win)).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(
-            acciones, text="Editar registro", style="Accent.TButton",
-            command=lambda: self._abrir_edicion(indice, win)
-        ).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(
-            acciones,
-            text="+ Nueva visita/entrada",
-            style="Soft.TButton",
+            acciones, text="+ Nueva visita/entrada", style="Soft.TButton",
             command=lambda r_actual=reg, parent=win: self._preparar_nueva_entrada_desde_ficha(r_actual, parent),
         ).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(acciones, text="+ Añadir más fotos", style="Soft.TButton", command=anadir_mas_fotos).pack(side=tk.LEFT)
@@ -3799,3 +3713,4 @@ if __name__ == "__main__":
     root = tk.Tk()
     AppRegistro(root)
     root.mainloop()
+```[cite: 1]
