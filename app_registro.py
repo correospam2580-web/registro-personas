@@ -2669,30 +2669,66 @@ class AppRegistro:
 
         visor = tk.Toplevel(padre)
         visor.title("Visor de fotografía")
-        visor.geometry("900x700")
+        visor.geometry("960x740")
         visor.configure(bg="#12161C")
         visor.transient(padre)
-        visor.lift()
-        visor.focus_force()
 
-        estado = {"idx": indice_inicial % len(rutas_relativas), "img_ref": None}
+        estado = {
+            "idx": indice_inicial % len(rutas_relativas),
+            "img_ref": None,
+            "pil_img": None,
+            "ruta_actual": None,
+        }
 
         top_bar = tk.Frame(visor, bg="#1B222C", height=44)
         top_bar.pack(fill=tk.X)
         lbl_nombre = tk.Label(top_bar, text="", bg="#1B222C", fg="#FFFFFF", font=("Segoe UI", 10, "bold"))
         lbl_nombre.pack(side=tk.LEFT, padx=14, pady=10)
 
-        lbl_canvas = tk.Label(visor, bg="#12161C", fg="#CCCCCC", wraplength=840, justify=tk.CENTER)
-        lbl_canvas.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
+        lienzo = tk.Canvas(visor, bg="#12161C", highlightthickness=0)
+        lienzo.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
 
-        def mostrar_actual():
+        def mostrar_mensaje(titulo_estado: str, detalle: str) -> None:
+            lbl_nombre.config(text=titulo_estado)
+            lienzo.delete("all")
+            w = max(lienzo.winfo_width(), 400)
+            h = max(lienzo.winfo_height(), 300)
+            lienzo.create_text(
+                w // 2,
+                h // 2,
+                text=detalle,
+                fill="#F2F4F8",
+                font=("Segoe UI", 10),
+                width=max(w - 60, 260),
+                justify=tk.CENTER,
+            )
+
+        def renderizar_en_lienzo(_event=None) -> None:
+            if not visor.winfo_exists() or not lienzo.winfo_exists():
+                return
+            pil_img = estado["pil_img"]
+            if pil_img is None:
+                return
+
+            w = max(lienzo.winfo_width(), 200)
+            h = max(lienzo.winfo_height(), 200)
+            copia = pil_img.copy()
+            copia.thumbnail((max(w - 24, 100), max(h - 24, 100)), Image.Resampling.LANCZOS)
+
+            photo = ImageTk.PhotoImage(copia, master=visor)
+            estado["img_ref"] = photo
+            lienzo.image = photo
+            lienzo.delete("all")
+            lienzo.create_image(w // 2, h // 2, image=photo, anchor=tk.CENTER)
+
+        def cargar_actual() -> None:
             if not visor.winfo_exists():
                 return
             idx = estado["idx"] % len(rutas_relativas)
             estado["idx"] = idx
             rel_raw = rutas_relativas[idx]
-            ruta_abs = resolver_ruta_foto_segura(rel_raw)
 
+            ruta_abs = resolver_ruta_foto_segura(rel_raw)
             if ruta_abs is None:
                 candidata = (BASE_DIR / rel_raw.replace("\\", "/")).resolve()
                 try:
@@ -2701,44 +2737,54 @@ class AppRegistro:
                 except ValueError:
                     ruta_abs = None
 
-            if ruta_abs is None:
-                lbl_nombre.config(text=f"{idx + 1} / {len(rutas_relativas)} — Ruta no válida")
-                lbl_canvas.config(image="", text=f"Ruta bloqueada o no válida: {rel_raw}")
+            cabecera = f"{idx + 1} / {len(rutas_relativas)}"
+            if ruta_abs is None or not ruta_abs.exists():
+                estado["pil_img"] = None
+                mostrar_mensaje(f"{cabecera} — Sin archivo", f"No se encontró la imagen:\n{rel_raw}")
                 return
 
-            lbl_nombre.config(text=f"{idx + 1} / {len(rutas_relativas)} — {ruta_abs.name}")
-            if not ruta_abs.exists():
-                lbl_canvas.config(image="", text=f"Archivo no encontrado: {ruta_abs}")
-                return
-
-            visor.update_idletasks()
-            w_max = max(visor.winfo_width() - 40, 640)
-            h_max = max(visor.winfo_height() - 110, 480)
+            estado["ruta_actual"] = ruta_abs
             try:
                 if HAS_PIL:
                     with Image.open(ruta_abs) as raw_img:
-                        img = ImageOps.exif_transpose(raw_img).copy()
-                    img.thumbnail((w_max, h_max))
-                    photo = ImageTk.PhotoImage(img, master=visor)
-                    estado["img_ref"] = photo
-                    lbl_canvas.config(image=photo, text="")
+                        img = ImageOps.exif_transpose(raw_img)
+                        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                            rgba = img.convert("RGBA")
+                            fondo = Image.new("RGBA", rgba.size, (18, 22, 28, 255))
+                            img = Image.alpha_composite(fondo, rgba).convert("RGB")
+                        elif img.mode != "RGB":
+                            img = img.convert("RGB")
+                        estado["pil_img"] = img.copy()
+
+                    lbl_nombre.config(text=f"{cabecera} — {ruta_abs.name} ({img.width}x{img.height})")
+                    renderizar_en_lienzo()
                 else:
                     photo = tk.PhotoImage(file=str(ruta_abs), master=visor)
+                    estado["pil_img"] = None
                     estado["img_ref"] = photo
-                    lbl_canvas.config(image=photo, text="")
+                    lienzo.image = photo
+                    lienzo.delete("all")
+                    w = max(lienzo.winfo_width(), 200)
+                    h = max(lienzo.winfo_height(), 200)
+                    lienzo.create_image(w // 2, h // 2, image=photo, anchor=tk.CENTER)
+                    lbl_nombre.config(text=f"{cabecera} — {ruta_abs.name}")
             except Exception as exc:
-                lbl_canvas.config(image="", text=f"No se pudo abrir la imagen:\n{exc}")
+                estado["pil_img"] = None
+                mostrar_mensaje(
+                    f"{cabecera} — Error al decodificar",
+                    f"Archivo: {ruta_abs}\nError: {exc}",
+                )
 
         nav = tk.Frame(visor, bg="#1B222C", height=46)
         nav.pack(fill=tk.X)
 
         def anterior(_e=None):
             estado["idx"] -= 1
-            mostrar_actual()
+            cargar_actual()
 
         def siguiente(_e=None):
             estado["idx"] += 1
-            mostrar_actual()
+            cargar_actual()
 
         if len(rutas_relativas) > 1:
             ttk.Button(nav, text="← Anterior", style="Soft.TButton", command=anterior).pack(side=tk.LEFT, padx=14, pady=8)
@@ -2748,7 +2794,12 @@ class AppRegistro:
 
         ttk.Button(nav, text="Cerrar", style="Soft.TButton", command=visor.destroy).pack(side=tk.RIGHT, padx=14, pady=8)
         visor.bind("<Escape>", lambda _e: visor.destroy())
-        visor.after(30, mostrar_actual)
+        lienzo.bind("<Configure>", renderizar_en_lienzo)
+
+        visor.update_idletasks()
+        visor.lift()
+        visor.focus_force()
+        visor.after(60, cargar_actual)
 
     def _abrir_edicion(self, row_id: str, win_detalle: tk.Toplevel | None) -> None:
         reg = self._buscar_registro_por_row_id(row_id)
