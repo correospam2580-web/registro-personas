@@ -575,6 +575,9 @@ class AppRegistro:
         self._archivos_temporales: list[Path] = []
         self._refs_imagenes: list[ImageTk.PhotoImage | tk.PhotoImage] = []
         self._refs_preview_form: list[ImageTk.PhotoImage | tk.PhotoImage] = []
+        self._cache_miniaturas: dict[tuple[str, int, tuple[int, int]], ImageTk.PhotoImage | tk.PhotoImage] = {}
+        self.pagina_actual: int = 1
+        self.items_por_pagina: int = int(self.ajustes.get("items_por_pagina", 30))
         self._canvases_desplazables: list[tuple[tk.Misc, tk.Canvas]] = []
         self.candidatos_lugar_form: list[dict[str, str]] = []
         self.entry_lugar_form: ttk.Entry | None = None
@@ -619,6 +622,7 @@ class AppRegistro:
 
     def _refrescar_lista_debounced(self) -> None:
         self._debounce_lista_id = None
+        self.pagina_actual = 1
         self._refrescar_lista()
 
     def _programar_coincidencia_nombre(self, delay_ms: int = 120) -> None:
@@ -653,8 +657,12 @@ class AppRegistro:
                     pass
                 setattr(self, attr, None)
 
-    def _cargar_ajustes(self) -> dict[str, str]:
-        por_defecto = {"estilo_sugerencia": "completa"}
+    def _cargar_ajustes(self) -> dict[str, object]:
+        por_defecto: dict[str, object] = {
+            "estilo_sugerencia": "completa",
+            "items_por_pagina": 30,
+            "max_backups": 10,
+        }
         if not AJUSTES_FILE.exists():
             return por_defecto
         try:
@@ -664,6 +672,10 @@ class AppRegistro:
                 estilo = data.get("estilo_sugerencia")
                 if estilo in {"completa", "corta"}:
                     por_defecto["estilo_sugerencia"] = estilo
+                if isinstance(data.get("items_por_pagina"), int) and data["items_por_pagina"] in {10, 30, 50, 100}:
+                    por_defecto["items_por_pagina"] = data["items_por_pagina"]
+                if isinstance(data.get("max_backups"), int) and data["max_backups"] >= 0:
+                    por_defecto["max_backups"] = data["max_backups"]
         except Exception:
             pass
         return por_defecto
@@ -689,7 +701,7 @@ class AppRegistro:
     def _abrir_ajustes(self) -> None:
         win_aj = tk.Toplevel(self.root)
         win_aj.title("Ajustes")
-        win_aj.geometry("460x260")
+        win_aj.geometry("460x300")
         win_aj.resizable(False, False)
         win_aj.configure(bg=BG_CARD)
         win_aj.transient(self.root)
@@ -707,7 +719,7 @@ class AppRegistro:
             font=("Segoe UI", 11, "bold"),
         ).pack(anchor=tk.W, pady=(0, 8))
 
-        estilo_var = tk.StringVar(value=self.ajustes.get("estilo_sugerencia", "completa"))
+        estilo_var = tk.StringVar(value=str(self.ajustes.get("estilo_sugerencia", "completa")))
 
         ttk.Radiobutton(
             box,
@@ -723,8 +735,27 @@ class AppRegistro:
             value="corta",
         ).pack(anchor=tk.W, pady=(0, 14))
 
+        fila_bk = tk.Frame(box, bg=BG_CARD)
+        fila_bk.pack(fill=tk.X, pady=(0, 12))
+        tk.Label(
+            fila_bk,
+            text="Máximo de backups (0 = sin límite):",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side=tk.LEFT)
+        max_bk_var = tk.StringVar(value=str(self.ajustes.get("max_backups", 10)))
+        ttk.Combobox(
+            fila_bk,
+            textvariable=max_bk_var,
+            values=["0", "5", "10", "20", "50"],
+            state="readonly",
+            width=6,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+
         def aplicar_y_cerrar():
             self.ajustes["estilo_sugerencia"] = estilo_var.get()
+            self.ajustes["max_backups"] = int(max_bk_var.get())
             self._guardar_ajustes()
             self._comprobar_coincidencia()
             self._mostrar_toast("Ajustes guardados")
@@ -744,7 +775,7 @@ class AppRegistro:
         n_ent = int(cand.get("_total_entradas") or "1")
 
         nombre_ubic = f"{r_nom} {r_ubi}".strip() if r_ubi else r_nom
-        estilo = self.ajustes.get("estilo_sugerencia", "completa")
+        estilo = str(self.ajustes.get("estilo_sugerencia", "completa"))
 
         if estilo == "corta":
             partes: list[str] = []
@@ -1294,6 +1325,7 @@ class AppRegistro:
             if not g:
                 return
             self.var_filtro_mapa.set(str(g["titulo"]))
+            self.pagina_actual = 1
             self._refrescar_lista()
             win_map.destroy()
 
@@ -1519,6 +1551,7 @@ class AppRegistro:
                         fotos_act = [p for p in (reg.get("Fotos") or "").split("|") if p]
                         reg["Fotos"] = "|".join(renombrados_archivo.get(p, p) for p in fotos_act)
 
+        self._cache_miniaturas.clear()
         self._invalidar_cache_conteo()
         return mapa_viejo_a_nuevo
 
@@ -1776,7 +1809,7 @@ class AppRegistro:
         self.var_filtro_id = tk.StringVar(value="Todos")
         self.combo_filtro_id = ttk.Combobox(fila1, textvariable=self.var_filtro_id, values=["Todos", "Solo repetidos (> 1 reg.)"], state="readonly", width=21)
         self.combo_filtro_id.pack(side=tk.LEFT, padx=(0, 8))
-        self.combo_filtro_id.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        self.combo_filtro_id.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
         ttk.Label(fila1, text="KSF:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_ksf = tk.StringVar(value="Todos")
@@ -1786,7 +1819,7 @@ class AppRegistro:
             state="readonly", width=16,
         )
         combo_ksf.pack(side=tk.LEFT)
-        combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        combo_ksf.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
         fila2 = tk.Frame(filtros_box, bg=BG_APP)
         fila2.pack(fill=tk.X, pady=(0, 6))
@@ -1795,19 +1828,19 @@ class AppRegistro:
         self.var_filtro_rep = tk.StringVar(value="Todos")
         combo_rep = ttk.Combobox(fila2, textvariable=self.var_filtro_rep, values=["Todos", "Sí", "No", "Quizás"], state="readonly", width=9)
         combo_rep.pack(side=tk.LEFT, padx=(0, 8))
-        combo_rep.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        combo_rep.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
         ttk.Label(fila2, text="Fotos:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_fotos = tk.StringVar(value="Todas")
         combo_fotos = ttk.Combobox(fila2, textvariable=self.var_filtro_fotos, values=["Todas", "Con foto", "Sin foto"], state="readonly", width=9)
         combo_fotos.pack(side=tk.LEFT, padx=(0, 8))
-        combo_fotos.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        combo_fotos.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
         ttk.Label(fila2, text="Nota:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_nota = tk.StringVar(value="Todas")
         combo_nota = ttk.Combobox(fila2, textvariable=self.var_filtro_nota, values=["Todas", "7+", "8+", "9+"], state="readonly", width=6)
         combo_nota.pack(side=tk.LEFT, padx=(0, 10))
-        combo_nota.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        combo_nota.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
         ttk.Label(fila2, text="Desde:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_fecha_desde = tk.StringVar()
@@ -1835,7 +1868,7 @@ class AppRegistro:
         self.var_orden_fecha = tk.StringVar(value="Más nuevo → Más antiguo")
         combo_orden = ttk.Combobox(fila3, textvariable=self.var_orden_fecha, values=["Más nuevo → Más antiguo", "Más antiguo → Más nuevo"], state="readonly", width=22)
         combo_orden.pack(side=tk.LEFT)
-        combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista())
+        combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
         ttk.Button(fila3, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros).pack(side=tk.RIGHT)
 
@@ -1859,10 +1892,51 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
+        # Barra inferior de paginación
+        pag_bar = tk.Frame(right_outer, bg=BG_APP, padx=8, pady=6)
+        pag_bar.pack(fill=tk.X, pady=(6, 0))
+
+        tk.Label(pag_bar, text="Mostrando:", bg=BG_APP, fg=TEXT_MUTED).pack(side=tk.LEFT, padx=(0, 4))
+        self.var_items_pag = tk.StringVar(value=str(self.items_por_pagina))
+        combo_pag = ttk.Combobox(
+            pag_bar,
+            textvariable=self.var_items_pag,
+            values=["10", "30", "50", "100"],
+            state="readonly",
+            width=5,
+        )
+        combo_pag.pack(side=tk.LEFT, padx=(0, 12))
+        combo_pag.bind("<<ComboboxSelected>>", lambda _e: self._cambiar_items_por_pagina())
+
+        self.btn_pag_ant = ttk.Button(pag_bar, text="← Anterior", style="Soft.TButton", command=lambda: self._cambiar_pagina(-1))
+        self.btn_pag_ant.pack(side=tk.LEFT)
+
+        self.lbl_pagina = tk.Label(pag_bar, text="Página 1 de 1", bg=BG_APP, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold"), padx=12)
+        self.lbl_pagina.pack(side=tk.LEFT)
+
+        self.btn_pag_sig = ttk.Button(pag_bar, text="Siguiente →", style="Soft.TButton", command=lambda: self._cambiar_pagina(1))
+        self.btn_pag_sig.pack(side=tk.LEFT)
+
         self._canvases_desplazables = [(self.root, self.canvas)]
         self.root.bind_all("<MouseWheel>", self._on_mousewheel_global, add="+")
         self.root.bind_all("<Button-4>", lambda e: self._desplazar_canvas_linux(e, -1), add="+")
         self.root.bind_all("<Button-5>", lambda e: self._desplazar_canvas_linux(e, 1), add="+")
+
+    def _cambiar_items_por_pagina(self) -> None:
+        try:
+            self.items_por_pagina = int(self.var_items_pag.get())
+        except ValueError:
+            self.items_por_pagina = 30
+        self.ajustes["items_por_pagina"] = self.items_por_pagina
+        self._guardar_ajustes()
+        self.pagina_actual = 1
+        self._refrescar_lista()
+        self.canvas.yview_moveto(0.0)
+
+    def _cambiar_pagina(self, delta: int) -> None:
+        self.pagina_actual = max(1, self.pagina_actual + delta)
+        self._refrescar_lista()
+        self.canvas.yview_moveto(0.0)
 
     def _limpiar_formulario(self, enfocar_nombre: bool = True) -> None:
         self._valor_previo_edad_form = None
@@ -1930,6 +2004,7 @@ class AppRegistro:
         self.var_filtro_mapa.set("")
         self.var_fecha_desde.set("")
         self.var_fecha_hasta.set("")
+        self.pagina_actual = 1
         self._refrescar_lista()
 
     def _estado_actual_firma(self) -> str:
@@ -1937,6 +2012,24 @@ class AppRegistro:
         for r in self.registros:
             partes.append("|".join(r.get(c, "") for c in COLUMNAS))
         return "\n".join(partes)
+
+    def _limpiar_backups_antiguos(self) -> int:
+        limite = int(self.ajustes.get("max_backups", 10))
+        if limite <= 0:
+            return 0
+        carpetas = [
+            p for p in BASE_DIR.iterdir()
+            if p.is_dir() and re.fullmatch(r"backup_\d{4}-\d{2}-\d{2}(?:_\d+)?", p.name)
+        ]
+        carpetas.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        borradas = 0
+        for vieja in carpetas[limite:]:
+            try:
+                shutil.rmtree(vieja)
+                borradas += 1
+            except Exception:
+                pass
+        return borradas
 
     def _hacer_copia_seguridad(self, silenciosa: bool = False) -> None:
         self._asegurar_csv()
@@ -1965,8 +2058,12 @@ class AppRegistro:
                 messagebox.showerror("Error en copia de seguridad", f"No se pudo crear la copia:\n{exc}")
             return
 
+        eliminadas = self._limpiar_backups_antiguos()
         if not silenciosa:
-            self._mostrar_toast(f"Copia creada: {destino_dir.name}")
+            if eliminadas:
+                self._mostrar_toast(f"Copia creada: {destino_dir.name} ({eliminadas} antigua(s) borrada(s))")
+            else:
+                self._mostrar_toast(f"Copia creada: {destino_dir.name}")
 
     def _limpiar_temporales(self) -> None:
         for tmp_path in self._archivos_temporales:
@@ -2324,6 +2421,7 @@ class AppRegistro:
         self._invalidar_cache_conteo()
         self._sobrescribir_csv()
 
+        self.pagina_actual = 1
         self._limpiar_formulario(enfocar_nombre=True)
         self._actualizar_valores_filtro_id()
         self._refrescar_lista()
@@ -2377,6 +2475,7 @@ class AppRegistro:
             self._sobrescribir_csv()
 
         self._ultimo_hash_backup = self._estado_actual_firma()
+        self.pagina_actual = 1
         self._actualizar_valores_filtro_id()
         self._actualizar_etiqueta_id()
         self._refrescar_lista()
@@ -2404,19 +2503,33 @@ class AppRegistro:
                     pass
             raise
 
-    def _cargar_miniatura_abs(self, ruta_abs: Path, size: tuple[int, int], pool: list[ImageTk.PhotoImage | tk.PhotoImage]):
+    def _cargar_miniatura_abs(
+        self,
+        ruta_abs: Path,
+        size: tuple[int, int],
+        pool: list[ImageTk.PhotoImage | tk.PhotoImage],
+    ):
         if not ruta_abs.exists():
             return None
         try:
+            mtime_ns = ruta_abs.stat().st_mtime_ns
+            clave = (str(ruta_abs.resolve()), mtime_ns, size)
+            if clave in self._cache_miniaturas:
+                photo = self._cache_miniaturas[clave]
+                pool.append(photo)
+                return photo
+
             if HAS_PIL:
                 with Image.open(ruta_abs) as raw_img:
                     img = ImageOps.exif_transpose(raw_img).copy()
                 img.thumbnail(size)
                 photo = ImageTk.PhotoImage(img)
+                self._cache_miniaturas[clave] = photo
                 pool.append(photo)
                 return photo
             elif ruta_abs.suffix.lower() in {".png", ".gif"}:
                 photo = tk.PhotoImage(file=str(ruta_abs))
+                self._cache_miniaturas[clave] = photo
                 pool.append(photo)
                 return photo
         except Exception:
@@ -2529,11 +2642,6 @@ class AppRegistro:
         total_registros = len(self.registros)
         filtrados = [reg for reg in self.registros if self._pasa_filtros(reg, conteo_por_id)]
 
-        self.lbl_contador.config(
-            text=f"Mostrando {len(filtrados)} de {total_registros} registros" + (" (filtros activos)" if self._tiene_filtros_activos() else ""),
-            fg=ACCENT if self._tiene_filtros_activos() else TEXT_MUTED,
-        )
-
         descendente = self.var_orden_fecha.get().startswith("Más nuevo")
         orden_base = {r.get("_row_id", ""): idx for idx, r in enumerate(self.registros)}
 
@@ -2547,11 +2655,34 @@ class AppRegistro:
         filtrados.sort(key=clave_orden, reverse=descendente)
         self._ultimos_registros_filtrados = filtrados
 
-        if not filtrados:
+        total_filtrados = len(filtrados)
+        por_pag = max(1, self.items_por_pagina)
+        total_paginas = max(1, (total_filtrados + por_pag - 1) // por_pag)
+        if self.pagina_actual > total_paginas:
+            self.pagina_actual = total_paginas
+        if self.pagina_actual < 1:
+            self.pagina_actual = 1
+
+        inicio = (self.pagina_actual - 1) * por_pag
+        fin = inicio + por_pag
+        pagina_items = filtrados[inicio:fin]
+
+        if hasattr(self, "lbl_pagina"):
+            self.lbl_pagina.config(text=f"Página {self.pagina_actual} de {total_paginas}")
+            self.btn_pag_ant.state(["disabled"] if self.pagina_actual <= 1 else ["!disabled"])
+            self.btn_pag_sig.state(["disabled"] if self.pagina_actual >= total_paginas else ["!disabled"])
+
+        self.lbl_contador.config(
+            text=f"Mostrando {len(pagina_items)} de {total_filtrados} filtrados ({total_registros} total)"
+            + (" (filtros activos)" if self._tiene_filtros_activos() else ""),
+            fg=ACCENT if self._tiene_filtros_activos() else TEXT_MUTED,
+        )
+
+        if not pagina_items:
             tk.Label(self.lista_inner, text="No hay registros que coincidan con los filtros actuales.", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 10)).pack(pady=30, padx=10)
             return
 
-        for reg in filtrados:
+        for reg in pagina_items:
             row_id = reg.get("_row_id", "")
             card = tk.Frame(self.lista_inner, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=10, pady=8, cursor="hand2")
             card.pack(fill=tk.X, padx=4, pady=4)
