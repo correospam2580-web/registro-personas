@@ -25,6 +25,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
 
 FOTOS_DIR = BASE_DIR / "fotos"
+CUARENTENA_FOTOS_DIR = BASE_DIR / "cuarentena_fotos"
 CSV_FILE = BASE_DIR / "datos.csv"
 AJUSTES_FILE = BASE_DIR / "ajustes.json"
 
@@ -150,6 +151,15 @@ def formatear_fecha_archivo(valor: str) -> str:
         return f.strftime("%Y-%m-%d")
     limpio = re.sub(r"[^0-9A-Za-z_-]", "", (valor or "").strip())
     return limpio or datetime.now().strftime("%Y-%m-%d")
+
+
+def formatear_tamano_bytes(num_bytes: int) -> str:
+    val = float(max(0, num_bytes))
+    for unidad in ("B", "KB", "MB", "GB"):
+        if val < 1024.0 or unidad == "GB":
+            return f"{val:.0f} B" if unidad == "B" else f"{val:.1f} {unidad}"
+        val /= 1024.0
+    return f"{num_bytes} B"
 
 
 def es_anio_nacimiento(num: int) -> bool:
@@ -581,6 +591,7 @@ class AppRegistro:
         self._canvases_desplazables: list[tuple[tk.Misc, tk.Canvas]] = []
         self.candidatos_lugar_form: list[dict[str, str]] = []
         self.entry_lugar_form: ttk.Entry | None = None
+        self.entry_buscar: ttk.Entry | None = None
         self.coincidencia_actual: dict[str, str] | None = None
         self.candidatos_sugeridos: list[dict[str, str]] = []
         self.id_fijado: str | None = None
@@ -598,9 +609,352 @@ class AppRegistro:
         self._configurar_estilos()
         self._construir_interfaz()
         self._cargar_registros()
+        self._actualizar_contador_backups()
         self.root.protocol("WM_DELETE_WINDOW", self._al_cerrar)
-        self.root.bind_all("<Control-s>", lambda _e: self._guardar_registro())
-        self.root.bind_all("<Control-S>", lambda _e: self._guardar_registro())
+
+        # Atajos globales
+        self.root.bind_all("<Control-s>", lambda _e: (self._guardar_registro(), "break")[1])
+        self.root.bind_all("<Control-S>", lambda _e: (self._guardar_registro(), "break")[1])
+        self.root.bind_all("<Control-f>", lambda _e: self._enfocar_buscador())
+        self.root.bind_all("<Control-F>", lambda _e: self._enfocar_buscador())
+        self.root.bind_all("<Control-l>", lambda _e: self._atajo_limpiar_filtros())
+        self.root.bind_all("<Control-L>", lambda _e: self._atajo_limpiar_filtros())
+        self.root.bind_all("<Control-n>", lambda _e: (self._limpiar_formulario(enfocar_nombre=True), "break")[1])
+        self.root.bind_all("<Control-N>", lambda _e: (self._limpiar_formulario(enfocar_nombre=True), "break")[1])
+        self.root.bind_all("<Control-b>", lambda _e: (self._abrir_gestor_backups(), "break")[1])
+        self.root.bind_all("<Control-B>", lambda _e: (self._abrir_gestor_backups(), "break")[1])
+        self.root.bind_all("<Control-m>", lambda _e: (self._abrir_visor_mapa_filtros(self._ultimos_registros_filtrados, self.btn_ver_mapa), "break")[1])
+        self.root.bind_all("<Control-M>", lambda _e: (self._abrir_visor_mapa_filtros(self._ultimos_registros_filtrados, self.btn_ver_mapa), "break")[1])
+        self.root.bind_all("<Control-Shift-V>", lambda _e: (self._pegar_foto_portapapeles(), "break")[1])
+        self.root.bind_all("<Control-r>", lambda _e: (self._cargar_registros(), "break")[1])
+        self.root.bind_all("<Control-R>", lambda _e: (self._cargar_registros(), "break")[1])
+        self.root.bind_all("<Alt-Left>", lambda _e: (self._cambiar_pagina(-1), "break")[1])
+        self.root.bind_all("<Alt-Right>", lambda _e: (self._cambiar_pagina(1), "break")[1])
+        self.root.bind_all("<Escape>", self._atajo_escape, add="+")
+
+    def _atajo_escape(self, _event=None) -> str | None:
+        if hasattr(self, "sugerencias_frame") and self.sugerencias_frame.winfo_ismapped():
+            self.sugerencias_frame.grid_remove()
+            return "break"
+        if hasattr(self, "sugerencias_lugar_frame") and self.sugerencias_lugar_frame.winfo_ismapped():
+            self.sugerencias_lugar_frame.grid_remove()
+            return "break"
+        return None
+
+    def _enfocar_buscador(self) -> str:
+        if self.entry_buscar is not None and self.entry_buscar.winfo_exists():
+            self.entry_buscar.focus_set()
+            self.entry_buscar.select_range(0, tk.END)
+        return "break"
+
+    def _atajo_limpiar_filtros(self) -> str:
+        self._limpiar_todos_filtros()
+        self._mostrar_toast("Filtros limpiados (Ctrl+L)")
+        return "break"
+
+    def _listar_carpetas_backup(self) -> list[Path]:
+        if not BASE_DIR.exists():
+            return []
+        carpetas = [
+            p for p in BASE_DIR.iterdir()
+            if p.is_dir() and re.match(r"^backup_\d{4}-\d{2}-\d{2}(?:[_-].+)?$", p.name)
+        ]
+        carpetas.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return carpetas
+
+    def _actualizar_contador_backups(self) -> None:
+        if not hasattr(self, "lbl_backups_count"):
+            return
+        n = len(self._listar_carpetas_backup())
+        self.lbl_backups_count.config(text=f"Backups: {n}")
+
+    def _calcular_tamano_carpeta(self, carpeta: Path) -> int:
+        total = 0
+        try:
+            for root_dir, _dirs, files in os.walk(carpeta):
+                for fn in files:
+                    try:
+                        total += (Path(root_dir) / fn).stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total
+
+    def _quitar_solo_lectura_rmtree(self, func, path, _exc_info):
+        try:
+            os.chmod(path, 0o700)
+            func(path)
+        except Exception:
+            pass
+
+    def _borrar_carpeta_backup_segura(self, carpeta: Path) -> bool:
+        try:
+            shutil.rmtree(carpeta, onerror=self._quitar_solo_lectura_rmtree)
+            return not carpeta.exists()
+        except Exception:
+            return False
+
+    def _abrir_carpeta_en_explorador(self, carpeta: Path) -> None:
+        carpeta.mkdir(parents=True, exist_ok=True)
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(carpeta))  # type: ignore[attr-defined]
+            else:
+                webbrowser.open(carpeta.as_uri())
+        except Exception as exc:
+            self._mostrar_toast(f"No se pudo abrir la carpeta: {exc}", es_error=True)
+
+    def _abrir_gestor_backups(self) -> None:
+        win_bk = tk.Toplevel(self.root)
+        win_bk.title("Gestor de copias de seguridad")
+        win_bk.geometry("690x430")
+        win_bk.minsize(540, 320)
+        win_bk.configure(bg=BG_APP)
+        win_bk.transient(self.root)
+        win_bk.grab_set()
+        win_bk.bind("<Escape>", lambda _e: win_bk.destroy())
+
+        top = tk.Frame(win_bk, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10)
+        top.pack(fill=tk.X, padx=12, pady=(10, 6))
+        tk.Label(top, text="Carpetas backup_*", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT)
+        lbl_info = tk.Label(top, text="", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9))
+        lbl_info.pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Button(top, text="Abrir carpeta backups", style="Soft.TButton", command=lambda: self._abrir_carpeta_en_explorador(BASE_DIR)).pack(side=tk.RIGHT)
+
+        tree_frame = tk.Frame(win_bk, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=8, pady=8)
+        tree_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
+
+        cols = ("carpeta", "fecha", "tamano")
+        tree = ttk.Treeview(tree_frame, columns=cols, show="headings", selectmode="extended", height=12)
+        tree.heading("carpeta", text="Carpeta")
+        tree.heading("fecha", text="Última modificación")
+        tree.heading("tamano", text="Tamaño")
+        tree.column("carpeta", width=330, anchor=tk.W)
+        tree.column("fecha", width=180, anchor=tk.W)
+        tree.column("tamano", width=110, anchor=tk.E)
+
+        sb = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        mapa_items: dict[str, Path] = {}
+
+        def cargar_lista():
+            tree.delete(*tree.get_children())
+            mapa_items.clear()
+            carpetas = self._listar_carpetas_backup()
+            for idx, p in enumerate(carpetas):
+                iid = str(idx)
+                mapa_items[iid] = p
+                st = p.stat()
+                fec = datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M:%S")
+                tam = formatear_tamano_bytes(self._calcular_tamano_carpeta(p))
+                tree.insert("", tk.END, iid=iid, values=(p.name, fec, tam))
+            limite = int(self.ajustes.get("max_backups", 10))
+            lbl_info.config(text=f"{len(carpetas)} copia(s) · límite: {'sin límite' if limite <= 0 else limite}")
+            self._actualizar_contador_backups()
+            if carpetas:
+                tree.selection_set("0")
+
+        def restaurar_seleccionada():
+            sel = tree.selection()
+            if len(sel) != 1:
+                messagebox.showinfo("Restaurar backup", "Selecciona exactamente una carpeta para restaurar.", parent=win_bk)
+                return
+            carpeta = mapa_items.get(sel[0])
+            if carpeta is None or not carpeta.exists():
+                return
+            csv_bk = carpeta / "datos.csv"
+            if not csv_bk.exists():
+                messagebox.showerror("Backup incompleto", f"La carpeta '{carpeta.name}' no contiene datos.csv.", parent=win_bk)
+                return
+            if not messagebox.askyesno(
+                "Confirmar restauración",
+                f"Se va a crear antes una copia de seguridad del estado actual y luego se restaurará:\n\n"
+                f"• {csv_bk}\n• Carpeta fotos/ (si existe en el backup)\n\n¿Continuar?",
+                parent=win_bk,
+            ):
+                return
+            self._hacer_copia_seguridad(silenciosa=True)
+            try:
+                shutil.copy2(csv_bk, CSV_FILE)
+                fotos_bk = carpeta / "fotos"
+                if fotos_bk.exists() and fotos_bk.is_dir():
+                    FOTOS_DIR.mkdir(parents=True, exist_ok=True)
+                    for item in fotos_bk.iterdir():
+                        dest = FOTOS_DIR / item.name
+                        if item.is_dir():
+                            if dest.exists():
+                                shutil.rmtree(dest, onerror=self._quitar_solo_lectura_rmtree)
+                            shutil.copytree(item, dest)
+                        else:
+                            shutil.copy2(item, dest)
+            except Exception as exc:
+                messagebox.showerror("Error al restaurar", f"No se pudo restaurar el backup:\n{exc}", parent=win_bk)
+                return
+
+            self._cache_miniaturas.clear()
+            self._cargar_registros()
+            cargar_lista()
+            self._mostrar_toast(f"Restaurado desde {carpeta.name}")
+
+        def borrar_seleccionadas():
+            sel = tree.selection()
+            if not sel:
+                return
+            objetivos = [mapa_items[i] for i in sel if i in mapa_items]
+            if not objetivos:
+                return
+            nombres = "\n".join(f"• {p.name}" for p in objetivos[:10])
+            extra = f"\n... y {len(objetivos) - 10} más" if len(objetivos) > 10 else ""
+            if not messagebox.askyesno(
+                "Borrar backups",
+                f"¿Eliminar permanentemente {len(objetivos)} carpeta(s)?\n\n{nombres}{extra}",
+                parent=win_bk,
+            ):
+                return
+            fallos: list[str] = []
+            for p in objetivos:
+                if not self._borrar_carpeta_backup_segura(p):
+                    fallos.append(p.name)
+            cargar_lista()
+            if fallos:
+                self._mostrar_toast(f"No se pudieron borrar: {', '.join(fallos[:3])}", es_aviso=True)
+            else:
+                self._mostrar_toast(f"Borrada(s) {len(objetivos)} carpeta(s) de backup")
+
+        pie = tk.Frame(win_bk, bg=BG_APP, padx=12, pady=8)
+        pie.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(pie, text="Restaurar seleccionada", style="Accent.TButton", command=restaurar_seleccionada).pack(side=tk.LEFT)
+        ttk.Button(pie, text="Borrar seleccionada(s)", style="Soft.TButton", command=borrar_seleccionadas).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(pie, text="Actualizar", style="Soft.TButton", command=cargar_lista).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(pie, text="Cerrar", style="Soft.TButton", command=win_bk.destroy).pack(side=tk.RIGHT)
+
+        cargar_lista()
+
+    def _obtener_fotos_referenciadas_en_csv(self) -> set[Path]:
+        referenciadas: set[Path] = set()
+        for reg in self.registros:
+            for rel in (reg.get("Fotos") or "").split("|"):
+                rel_clean = rel.strip()
+                if not rel_clean:
+                    continue
+                res = resolver_ruta_foto_segura(rel_clean)
+                if res is not None:
+                    referenciadas.add(res.resolve())
+        return referenciadas
+
+    def _detectar_fotos_huerfanas(self) -> list[Path]:
+        if not FOTOS_DIR.exists():
+            return []
+        refs = self._obtener_fotos_referenciadas_en_csv()
+        huerfanas: list[Path] = []
+        for archivo in FOTOS_DIR.iterdir():
+            if not archivo.is_file():
+                continue
+            if archivo.resolve() not in refs:
+                huerfanas.append(archivo)
+        huerfanas.sort(key=lambda p: p.name.lower())
+        return huerfanas
+
+    def _abrir_limpieza_fotos_huerfanas(self) -> None:
+        win_hu = tk.Toplevel(self.root)
+        win_hu.title("Fotos huérfanas (cuarentena)")
+        win_hu.geometry("700x430")
+        win_hu.minsize(540, 320)
+        win_hu.configure(bg=BG_APP)
+        win_hu.transient(self.root)
+        win_hu.grab_set()
+        win_hu.bind("<Escape>", lambda _e: win_hu.destroy())
+
+        top = tk.Frame(win_hu, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=10)
+        top.pack(fill=tk.X, padx=12, pady=(10, 6))
+        tk.Label(top, text="Archivos en fotos/ sin referencia en datos.csv", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT)
+        lbl_res = tk.Label(top, text="", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9))
+        lbl_res.pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Button(top, text="Abrir cuarentena", style="Soft.TButton", command=lambda: self._abrir_carpeta_en_explorador(CUARENTENA_FOTOS_DIR)).pack(side=tk.RIGHT)
+
+        tree_frame = tk.Frame(win_hu, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=8, pady=8)
+        tree_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
+
+        cols = ("archivo", "fecha", "tamano")
+        tree = ttk.Treeview(tree_frame, columns=cols, show="headings", selectmode="extended", height=12)
+        tree.heading("archivo", text="Archivo")
+        tree.heading("fecha", text="Modificado")
+        tree.heading("tamano", text="Tamaño")
+        tree.column("archivo", width=350, anchor=tk.W)
+        tree.column("fecha", width=165, anchor=tk.W)
+        tree.column("tamano", width=110, anchor=tk.E)
+
+        sb = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        mapa_archivos: dict[str, Path] = {}
+
+        def cargar_huerfanas():
+            tree.delete(*tree.get_children())
+            mapa_archivos.clear()
+            huerfanas = self._detectar_fotos_huerfanas()
+            total_bytes = 0
+            for idx, p in enumerate(huerfanas):
+                iid = str(idx)
+                mapa_archivos[iid] = p
+                st = p.stat()
+                total_bytes += st.st_size
+                fec = datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M")
+                tree.insert("", tk.END, iid=iid, values=(p.name, fec, formatear_tamano_bytes(st.st_size)))
+            lbl_res.config(text=f"{len(huerfanas)} archivo(s) · {formatear_tamano_bytes(total_bytes)}")
+            if huerfanas:
+                tree.selection_set(tree.get_children())
+
+        def mover_a_cuarentena(solo_seleccionadas: bool):
+            if solo_seleccionadas:
+                objetivos = [mapa_archivos[i] for i in tree.selection() if i in mapa_archivos]
+            else:
+                objetivos = list(mapa_archivos.values())
+            if not objetivos:
+                return
+
+            sello = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            destino_dir = CUARENTENA_FOTOS_DIR / sello
+            destino_dir.mkdir(parents=True, exist_ok=True)
+
+            movidas = 0
+            fallos: list[str] = []
+            for p in objetivos:
+                if not p.exists():
+                    continue
+                destino = destino_dir / p.name
+                if destino.exists():
+                    n = 2
+                    while (destino_dir / f"{p.stem}_{n}{p.suffix}").exists():
+                        n += 1
+                    destino = destino_dir / f"{p.stem}_{n}{p.suffix}"
+                try:
+                    shutil.move(str(p), str(destino))
+                    movidas += 1
+                except Exception:
+                    fallos.append(p.name)
+
+            self._cache_miniaturas.clear()
+            cargar_huerfanas()
+            if fallos:
+                self._mostrar_toast(f"Movidas {movidas}; fallaron: {', '.join(fallos[:3])}", es_aviso=True)
+            else:
+                self._mostrar_toast(f"Movidas {movidas} foto(s) a cuarentena_fotos/{sello}")
+
+        pie = tk.Frame(win_hu, bg=BG_APP, padx=12, pady=8)
+        pie.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(pie, text="Mover seleccionadas a cuarentena", style="Accent.TButton", command=lambda: mover_a_cuarentena(True)).pack(side=tk.LEFT)
+        ttk.Button(pie, text="Mover todas a cuarentena", style="Soft.TButton", command=lambda: mover_a_cuarentena(False)).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(pie, text="Reescanear", style="Soft.TButton", command=cargar_huerfanas).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(pie, text="Cerrar", style="Soft.TButton", command=win_hu.destroy).pack(side=tk.RIGHT)
+
+        cargar_huerfanas()
 
     def _buscar_registro_por_row_id(self, row_id: str | None) -> dict[str, str] | None:
         if not row_id:
@@ -1592,8 +1946,12 @@ class AppRegistro:
 
         tk.Label(header, text="Registro de Personas", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=(14, 8))
         tk.Label(header, text="Base local CSV + galería", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        self.lbl_backups_count = tk.Label(header, text="Backups: 0", bg=ACCENT_SOFT, fg=ACCENT, font=("Segoe UI", 8, "bold"), padx=8, pady=2)
+        self.lbl_backups_count.pack(side=tk.LEFT, padx=(10, 0))
 
         ttk.Button(header, text="Ajustes", style="Soft.TButton", command=self._abrir_ajustes).pack(side=tk.RIGHT, padx=(4, 12), pady=9)
+        ttk.Button(header, text="Fotos huérfanas", style="Soft.TButton", command=self._abrir_limpieza_fotos_huerfanas).pack(side=tk.RIGHT, padx=4, pady=9)
+        ttk.Button(header, text="Gestor backups", style="Soft.TButton", command=self._abrir_gestor_backups).pack(side=tk.RIGHT, padx=4, pady=9)
         ttk.Button(header, text="Reordenar IDs (temp)", style="Soft.TButton", command=self._reordenar_ids_manual_temporal).pack(side=tk.RIGHT, padx=4, pady=9)
         ttk.Button(header, text="Copia de seguridad", style="Soft.TButton", command=lambda: self._hacer_copia_seguridad(silenciosa=False)).pack(side=tk.RIGHT, padx=4, pady=9)
         ttk.Button(header, text="Recargar CSV", style="Soft.TButton", command=self._cargar_registros).pack(side=tk.RIGHT, padx=4, pady=9)
@@ -1798,7 +2156,8 @@ class AppRegistro:
         ttk.Label(fila1, text="Buscar:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_buscar = tk.StringVar()
         self.var_buscar.trace_add("write", lambda *_: self._programar_refresco_lista(120))
-        ttk.Entry(fila1, textvariable=self.var_buscar, width=16).pack(side=tk.LEFT, padx=(0, 8))
+        self.entry_buscar = ttk.Entry(fila1, textvariable=self.var_buscar, width=16)
+        self.entry_buscar.pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(fila1, text="Edad/Año:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_filtro_edad = tk.StringVar()
@@ -1870,12 +2229,17 @@ class AppRegistro:
         combo_orden.pack(side=tk.LEFT)
         combo_orden.bind("<<ComboboxSelected>>", lambda *_: self._refrescar_lista_debounced())
 
-        ttk.Button(fila3, text="Limpiar todos los filtros", style="Soft.TButton", command=self._limpiar_todos_filtros).pack(side=tk.RIGHT)
+        ttk.Button(fila3, text="Limpiar filtros (Ctrl+L)", style="Soft.TButton", command=self._limpiar_todos_filtros).pack(side=tk.RIGHT)
 
         fila_res = tk.Frame(right_outer, bg=BG_CARD)
         fila_res.pack(fill=tk.X, pady=(0, 6))
         self.lbl_contador = tk.Label(fila_res, text="Mostrando 0 de 0 registros", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold"))
         self.lbl_contador.pack(side=tk.LEFT)
+        tk.Label(
+            fila_res,
+            text="Atajos: Ctrl+F buscar · Ctrl+L limpiar · Ctrl+N nuevo · Ctrl+S guardar · Ctrl+B backups · Ctrl+M mapa · Ctrl+R recargar · Alt+←/→ pág.",
+            bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 8),
+        ).pack(side=tk.RIGHT)
 
         canvas_container = tk.Frame(right_outer, bg=BG_CARD)
         canvas_container.pack(fill=tk.BOTH, expand=True)
@@ -1892,7 +2256,6 @@ class AppRegistro:
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # Barra inferior de paginación
         pag_bar = tk.Frame(right_outer, bg=BG_APP, padx=8, pady=6)
         pag_bar.pack(fill=tk.X, pady=(6, 0))
 
@@ -2013,23 +2376,23 @@ class AppRegistro:
             partes.append("|".join(r.get(c, "") for c in COLUMNAS))
         return "\n".join(partes)
 
-    def _limpiar_backups_antiguos(self) -> int:
-        limite = int(self.ajustes.get("max_backups", 10))
+    def _limpiar_backups_antiguos(self) -> tuple[int, list[str]]:
+        try:
+            limite = int(self.ajustes.get("max_backups", 10))
+        except (TypeError, ValueError):
+            limite = 10
         if limite <= 0:
-            return 0
-        carpetas = [
-            p for p in BASE_DIR.iterdir()
-            if p.is_dir() and re.fullmatch(r"backup_\d{4}-\d{2}-\d{2}(?:_\d+)?", p.name)
-        ]
-        carpetas.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            return 0, []
+
+        carpetas = self._listar_carpetas_backup()
         borradas = 0
+        errores: list[str] = []
         for vieja in carpetas[limite:]:
-            try:
-                shutil.rmtree(vieja)
+            if self._borrar_carpeta_backup_segura(vieja):
                 borradas += 1
-            except Exception:
-                pass
-        return borradas
+            else:
+                errores.append(vieja.name)
+        return borradas, errores
 
     def _hacer_copia_seguridad(self, silenciosa: bool = False) -> None:
         self._asegurar_csv()
@@ -2058,9 +2421,15 @@ class AppRegistro:
                 messagebox.showerror("Error en copia de seguridad", f"No se pudo crear la copia:\n{exc}")
             return
 
-        eliminadas = self._limpiar_backups_antiguos()
+        eliminadas, errores = self._limpiar_backups_antiguos()
+        self._actualizar_contador_backups()
         if not silenciosa:
-            if eliminadas:
+            if errores:
+                self._mostrar_toast(
+                    f"Copia creada ({eliminadas} borrada(s)); no se pudieron borrar: {', '.join(errores[:3])}",
+                    es_aviso=True,
+                )
+            elif eliminadas:
                 self._mostrar_toast(f"Copia creada: {destino_dir.name} ({eliminadas} antigua(s) borrada(s))")
             else:
                 self._mostrar_toast(f"Copia creada: {destino_dir.name}")
@@ -2478,6 +2847,7 @@ class AppRegistro:
         self.pagina_actual = 1
         self._actualizar_valores_filtro_id()
         self._actualizar_etiqueta_id()
+        self._actualizar_contador_backups()
         self._refrescar_lista()
 
     def _sobrescribir_csv(self) -> None:
