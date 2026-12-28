@@ -705,6 +705,19 @@ class AppRegistro:
         except Exception as exc:
             self._mostrar_toast(f"No se pudo abrir la carpeta: {exc}", es_error=True)
 
+    def _abrir_menu_copia_seguridad(self) -> None:
+        if not hasattr(self, "btn_copia_seguridad") or not self.btn_copia_seguridad.winfo_exists():
+            return
+        menu = tk.Menu(self.root, tearoff=0, bg=BG_CARD, fg=TEXT_MAIN, activebackground=ACCENT_SOFT, activeforeground=ACCENT)
+        menu.add_command(label="Hacer copia de seguridad", command=lambda: self._hacer_copia_seguridad(silenciosa=False))
+        menu.add_command(label="Gestor de backups (Ctrl+B)", command=self._abrir_gestor_backups)
+        try:
+            x = self.btn_copia_seguridad.winfo_rootx()
+            y = self.btn_copia_seguridad.winfo_rooty() + self.btn_copia_seguridad.winfo_height()
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
     def _abrir_gestor_backups(self) -> None:
         win_bk = tk.Toplevel(self.root)
         win_bk.title("Gestor de copias de seguridad")
@@ -859,13 +872,13 @@ class AppRegistro:
         huerfanas.sort(key=lambda p: p.name.lower())
         return huerfanas
 
-    def _abrir_limpieza_fotos_huerfanas(self) -> None:
-        win_hu = tk.Toplevel(self.root)
+    def _abrir_limpieza_fotos_huerfanas(self, padre: tk.Misc | None = None) -> None:
+        win_hu = tk.Toplevel(padre or self.root)
         win_hu.title("Fotos huérfanas (cuarentena)")
         win_hu.geometry("700x430")
         win_hu.minsize(540, 320)
         win_hu.configure(bg=BG_APP)
-        win_hu.transient(self.root)
+        win_hu.transient(padre.winfo_toplevel() if padre is not None else self.root)
         win_hu.grab_set()
         win_hu.bind("<Escape>", lambda _e: win_hu.destroy())
 
@@ -1055,7 +1068,7 @@ class AppRegistro:
     def _abrir_ajustes(self) -> None:
         win_aj = tk.Toplevel(self.root)
         win_aj.title("Ajustes")
-        win_aj.geometry("460x300")
+        win_aj.geometry("480x365")
         win_aj.resizable(False, False)
         win_aj.configure(bg=BG_CARD)
         win_aj.transient(self.root)
@@ -1090,7 +1103,7 @@ class AppRegistro:
         ).pack(anchor=tk.W, pady=(0, 14))
 
         fila_bk = tk.Frame(box, bg=BG_CARD)
-        fila_bk.pack(fill=tk.X, pady=(0, 12))
+        fila_bk.pack(fill=tk.X, pady=(0, 14))
         tk.Label(
             fila_bk,
             text="Máximo de backups (0 = sin límite):",
@@ -1105,6 +1118,31 @@ class AppRegistro:
             values=["0", "5", "10", "20", "50"],
             state="readonly",
             width=6,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+
+        ttk.Separator(box, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 12))
+
+        tk.Label(
+            box,
+            text="Mantenimiento",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        fila_mant = tk.Frame(box, bg=BG_CARD)
+        fila_mant.pack(fill=tk.X, pady=(0, 12))
+        ttk.Button(
+            fila_mant,
+            text="Fotos huérfanas",
+            style="Soft.TButton",
+            command=lambda: self._abrir_limpieza_fotos_huerfanas(win_aj),
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            fila_mant,
+            text="Reordenar IDs (temp)",
+            style="Soft.TButton",
+            command=lambda: (win_aj.destroy(), self._reordenar_ids_manual_temporal()),
         ).pack(side=tk.LEFT, padx=(8, 0))
 
         def aplicar_y_cerrar():
@@ -1950,10 +1988,8 @@ class AppRegistro:
         self.lbl_backups_count.pack(side=tk.LEFT, padx=(10, 0))
 
         ttk.Button(header, text="Ajustes", style="Soft.TButton", command=self._abrir_ajustes).pack(side=tk.RIGHT, padx=(4, 12), pady=9)
-        ttk.Button(header, text="Fotos huérfanas", style="Soft.TButton", command=self._abrir_limpieza_fotos_huerfanas).pack(side=tk.RIGHT, padx=4, pady=9)
-        ttk.Button(header, text="Gestor backups", style="Soft.TButton", command=self._abrir_gestor_backups).pack(side=tk.RIGHT, padx=4, pady=9)
-        ttk.Button(header, text="Reordenar IDs (temp)", style="Soft.TButton", command=self._reordenar_ids_manual_temporal).pack(side=tk.RIGHT, padx=4, pady=9)
-        ttk.Button(header, text="Copia de seguridad", style="Soft.TButton", command=lambda: self._hacer_copia_seguridad(silenciosa=False)).pack(side=tk.RIGHT, padx=4, pady=9)
+        self.btn_copia_seguridad = ttk.Button(header, text="Copia de seguridad ▾", style="Soft.TButton", command=self._abrir_menu_copia_seguridad)
+        self.btn_copia_seguridad.pack(side=tk.RIGHT, padx=4, pady=9)
         ttk.Button(header, text="Recargar CSV", style="Soft.TButton", command=self._cargar_registros).pack(side=tk.RIGHT, padx=4, pady=9)
 
         self.lbl_toast = tk.Label(header, text="", font=("Segoe UI", 9, "bold"), padx=8, pady=4)
