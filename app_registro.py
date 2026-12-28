@@ -70,6 +70,71 @@ def limpiar_etiqueta_lugar(texto: str) -> str:
     return re.sub(r"\s*📍\s*$", "", (texto or "")).strip()
 
 
+def parsear_contacto(texto: str) -> dict[str, str]:
+    datos = {"instagram": "", "telefono": "", "snapchat": "", "otro": ""}
+    raw = (texto or "").strip()
+    if not raw:
+        return datos
+
+    partes = [p.strip() for p in re.split(r"\s*[·|]\s*", raw) if p.strip()]
+    hubo_prefijo = False
+    sobrantes: list[str] = []
+
+    for parte in partes:
+        m_ig = re.match(r"^(?:ig|insta|instagram)\s*:\s*(.+)$", parte, re.IGNORECASE)
+        m_tel = re.match(r"^(?:tel|telf|teléfono|telefono|tlf|móvil|movil)\s*:\s*(.+)$", parte, re.IGNORECASE)
+        m_snap = re.match(r"^(?:snap|snapchat|sc)\s*:\s*(.+)$", parte, re.IGNORECASE)
+        m_otro = re.match(r"^(?:otro|other)\s*:\s*(.+)$", parte, re.IGNORECASE)
+        if m_ig:
+            datos["instagram"] = m_ig.group(1).strip()
+            hubo_prefijo = True
+        elif m_tel:
+            datos["telefono"] = m_tel.group(1).strip()
+            hubo_prefijo = True
+        elif m_snap:
+            datos["snapchat"] = m_snap.group(1).strip()
+            hubo_prefijo = True
+        elif m_otro:
+            datos["otro"] = m_otro.group(1).strip()
+            hubo_prefijo = True
+        else:
+            sobrantes.append(parte)
+
+    if hubo_prefijo:
+        if sobrantes:
+            datos["otro"] = " · ".join([datos["otro"], *sobrantes]) if datos["otro"] else " · ".join(sobrantes)
+        return datos
+
+    if raw.startswith("@"):
+        datos["instagram"] = raw
+    elif re.fullmatch(r"[+\d\s\-().]{6,}", raw):
+        datos["telefono"] = raw
+    else:
+        datos["otro"] = raw
+    return datos
+
+
+def componer_contacto(instagram: str, telefono: str, snapchat: str, otro: str = "") -> str:
+    partes: list[str] = []
+    ig = (instagram or "").strip()
+    tel = (telefono or "").strip()
+    snap = (snapchat or "").strip()
+    ot = (otro or "").strip()
+
+    if ig:
+        if not ig.startswith("@") and " " not in ig and "instagram.com" not in ig.lower():
+            ig = f"@{ig}"
+        partes.append(f"IG: {ig}")
+    if tel:
+        partes.append(f"Tel: {tel}")
+    if snap:
+        partes.append(f"Snap: {snap}")
+    if ot:
+        partes.append(f"Otro: {ot}")
+
+    return " · ".join(partes)
+
+
 def normalizar_url_mapa(valor: str) -> str:
     txt = (valor or "").strip()
     if not txt:
@@ -1384,6 +1449,78 @@ class AppRegistro:
             return
         webbrowser.open(url)
 
+    def _abrir_popup_contacto(
+        self,
+        var_contacto: tk.StringVar,
+        padre: tk.Misc,
+        widget_boton: tk.Misc | None = None,
+        al_guardar_callback=None,
+    ) -> None:
+        pop = tk.Toplevel(padre)
+        pop.title("Datos de contacto")
+        ancho, alto = 420, 275
+        pop.resizable(False, False)
+        pop.configure(bg=BG_CARD)
+        pop.transient(padre.winfo_toplevel())
+        posicionar_ventana_en_clic(pop, ancho, alto, widget_boton, centrar_en_puntero=False)
+        pop.grab_set()
+        pop.bind("<Escape>", lambda _e: pop.destroy())
+
+        box = tk.Frame(pop, bg=BG_CARD, padx=16, pady=14)
+        box.pack(fill=tk.BOTH, expand=True)
+
+        actual = parsear_contacto(var_contacto.get())
+        var_ig = tk.StringVar(value=actual["instagram"])
+        var_tel = tk.StringVar(value=actual["telefono"])
+        var_snap = tk.StringVar(value=actual["snapchat"])
+        var_otro = tk.StringVar(value=actual["otro"])
+
+        filas = [
+            ("Instagram:", var_ig, "@usuario"),
+            ("Teléfono:", var_tel, "600 123 123"),
+            ("Snapchat:", var_snap, "usuario_snap"),
+            ("Otro:", var_otro, "Telegram, correo..."),
+        ]
+
+        entries: list[ttk.Entry] = []
+        for idx, (etiqueta, var_c, _hint) in enumerate(filas):
+            tk.Label(
+                box, text=etiqueta, bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold")
+            ).grid(row=idx, column=0, sticky=tk.W, padx=(0, 10), pady=6)
+            ent = ttk.Entry(box, textvariable=var_c, width=32)
+            ent.grid(row=idx, column=1, sticky=tk.EW, pady=6)
+            entries.append(ent)
+
+        box.columnconfigure(1, weight=1)
+        entries[0].focus_set()
+
+        def guardar_y_cerrar():
+            texto_final = componer_contacto(var_ig.get(), var_tel.get(), var_snap.get(), var_otro.get())
+            var_contacto.set(texto_final)
+            if callable(al_guardar_callback):
+                al_guardar_callback()
+            if texto_final:
+                self._mostrar_toast("Contacto actualizado")
+            else:
+                self._mostrar_toast("Contacto vaciado")
+            pop.destroy()
+
+        def limpiar_y_cerrar():
+            var_ig.set("")
+            var_tel.set("")
+            var_snap.set("")
+            var_otro.set("")
+            guardar_y_cerrar()
+
+        for ent in entries:
+            ent.bind("<Return>", lambda _e: guardar_y_cerrar())
+
+        fila_acc = tk.Frame(box, bg=BG_CARD)
+        fila_acc.grid(row=len(filas), column=0, columnspan=2, sticky=tk.EW, pady=(14, 0))
+        ttk.Button(fila_acc, text="Guardar", style="Accent.TButton", command=guardar_y_cerrar).pack(side=tk.LEFT)
+        ttk.Button(fila_acc, text="Vaciar", style="Soft.TButton", command=limpiar_y_cerrar).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(fila_acc, text="Cancelar", style="Soft.TButton", command=pop.destroy).pack(side=tk.RIGHT)
+
     def _abrir_popup_mapa(
         self,
         var_mapa: tk.StringVar,
@@ -2117,6 +2254,14 @@ class AppRegistro:
             )
         )
         self.btn_mapa_form.grid(row=6, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
+
+        self.btn_contacto_form = ttk.Button(left_outer, text="📇 Redes / Tel", style="Soft.TButton")
+        self.btn_contacto_form.configure(
+            command=lambda: self._abrir_popup_contacto(
+                self.vars["Contacto"], left_outer, self.btn_contacto_form
+            )
+        )
+        self.btn_contacto_form.grid(row=8, column=2, columnspan=2, padx=(4, 0), pady=(0, 6), sticky=tk.EW)
 
         fila_extra_1 = 10
         tk.Label(left_outer, text="Valoración (1-10)", bg=BG_CARD, fg=TEXT_MUTED).grid(row=fila_extra_1, column=0, sticky=tk.W, pady=(0, 6), padx=(0, 8))
@@ -3477,6 +3622,14 @@ class AppRegistro:
                 btn_cal_ed = ttk.Button(frame, text="Calendario", style="Soft.TButton")
                 btn_cal_ed.configure(command=lambda v=var, b=btn_cal_ed: SelectorCalendario(win_edit, v, b))
                 btn_cal_ed.grid(row=fila, column=2, padx=(6, 0), pady=4)
+            elif clave == "Contacto":
+                btn_con_ed = ttk.Button(frame, text="📇 Redes / Tel", style="Soft.TButton")
+                btn_con_ed.configure(
+                    command=lambda v_c=var, parent=win_edit, b=btn_con_ed: self._abrir_popup_contacto(
+                        v_c, parent, b
+                    )
+                )
+                btn_con_ed.grid(row=fila, column=2, padx=(6, 0), pady=4)
 
         fila_val = 8
         tk.Label(frame, text="Valoración (1-10):", bg=BG_CARD, fg=TEXT_MUTED).grid(row=fila_val, column=0, sticky=tk.W, padx=(0, 10), pady=4)
